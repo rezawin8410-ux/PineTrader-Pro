@@ -1,0 +1,147 @@
+'use client'
+
+// PineTrader Pro — main shell with tab navigation
+import { useEffect } from 'react'
+import { useApp, hydrateLang, type Tab } from '@/lib/store/app'
+import { t } from '@/lib/i18n'
+import { ChartPanel } from '@/components/chart/ChartPanel'
+import { PineStudio } from '@/components/panels/PineStudio'
+import { VisualBuilder } from '@/components/panels/VisualBuilder'
+import { AlertsPanel } from '@/components/panels/AlertsPanel'
+import { Watchlist } from '@/components/panels/Watchlist'
+import { SettingsPanel } from '@/components/panels/SettingsPanel'
+import { cn } from '@/lib/utils'
+import {
+  CandlestickChart,
+  Code2,
+  Wand2,
+  Bell,
+  ListChecks,
+  Settings,
+  CandlestickChart as ChartIcon,
+} from 'lucide-react'
+
+const TABS: { id: Tab; icon: React.ReactNode }[] = [
+  { id: 'chart', icon: <CandlestickChart className="h-[18px] w-[18px]" /> },
+  { id: 'studio', icon: <Code2 className="h-[18px] w-[18px]" /> },
+  { id: 'builder', icon: <Wand2 className="h-[18px] w-[18px]" /> },
+  { id: 'watchlist', icon: <ListChecks className="h-[18px] w-[18px]" /> },
+  { id: 'alerts', icon: <Bell className="h-[18px] w-[18px]" /> },
+  { id: 'settings', icon: <Settings className="h-[18px] w-[18px]" /> },
+]
+
+function SWRegister() {
+  useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
+  }, [])
+  return null
+}
+
+export default function Home() {
+  const lang = useApp((s) => s.lang)
+  const tab = useApp((s) => s.tab)
+  const setTab = useApp((s) => s.setTab)
+
+  useEffect(() => {
+    hydrateLang()
+  }, [])
+
+  const labels: Record<Tab, string> = {
+    chart: t('chart', lang),
+    studio: t('studio', lang),
+    builder: t('builder', lang),
+    alerts: t('alerts', lang),
+    watchlist: t('watchlist', lang),
+    settings: t('settings', lang),
+  }
+
+  return (
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-background">
+      <SWRegister />
+
+      {/* top bar */}
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card px-3">
+        <div className="flex items-center gap-2">
+          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary">
+            <ChartIcon className="h-4 w-4 text-white" />
+          </span>
+          <div className="leading-none">
+            <p className="text-sm font-extrabold tracking-tight" dir="ltr">
+              PineTrader <span className="text-primary">Pro</span>
+            </p>
+            <p className="mt-0.5 text-[9px] text-muted-foreground">{t('tagline', lang)}</p>
+          </div>
+        </div>
+        <nav className="ms-auto hidden items-center gap-1 md:flex">
+          {TABS.map((tb) => (
+            <button
+              key={tb.id}
+              onClick={() => setTab(tb.id)}
+              className={cn(
+                'flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+                tab === tb.id ? 'bg-primary text-white' : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+              )}
+            >
+              {tb.icon}
+              {labels[tb.id]}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      {/* content */}
+      <main className="min-h-0 flex-1 overflow-hidden">
+        <div className={cn('h-full', tab === 'chart' ? 'block' : 'hidden')}>
+          <ChartPanel />
+        </div>
+        {tab === 'studio' && (
+          <div className="h-full">
+            <PineStudio />
+          </div>
+        )}
+        {tab === 'builder' && (
+          <div className="h-full">
+            <VisualBuilder />
+          </div>
+        )}
+        {tab === 'watchlist' && (
+          <div className="h-full">
+            <Watchlist />
+          </div>
+        )}
+        {tab === 'alerts' && (
+          <div className="h-full">
+            <AlertsPanel />
+          </div>
+        )}
+        {tab === 'settings' && (
+          <div className="h-full">
+            <SettingsPanel />
+          </div>
+        )}
+      </main>
+
+      {/* bottom nav (mobile) */}
+      <nav className="safe-bottom flex h-14 shrink-0 items-stretch border-t border-border bg-card md:hidden">
+        {TABS.map((tb) => (
+          <button
+            key={tb.id}
+            onClick={() => setTab(tb.id)}
+            className={cn(
+              'flex flex-1 flex-col items-center justify-center gap-0.5 transition-colors',
+              tab === tb.id ? 'text-primary' : 'text-muted-foreground'
+            )}
+          >
+            {tb.icon}
+            <span className="text-[9px] font-medium">{labels[tb.id]}</span>
+            <span
+              className={cn('h-0.5 w-6 rounded-full transition-colors', tab === tb.id ? 'bg-primary' : 'bg-transparent')}
+            />
+          </button>
+        ))}
+      </nav>
+    </div>
+  )
+}

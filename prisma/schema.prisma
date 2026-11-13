@@ -1,0 +1,61 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Script {
+  id        String   @id @default(cuid())
+  name      String
+  code      String
+  type      String   @default("indicator") // indicator | strategy
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Alert {
+  id             String   @id @default(cuid())
+  symbol         String
+  interval       String   @default("15m")
+  kind           String   // price_above | price_below | script_condition
+  threshold      Float?
+  scriptId       String?
+  conditionTitle String?
+  message        String?
+  enabled        Boolean  @default(true)
+  status         String   @default("active") // active | triggered | paused
+  triggeredCount Int      @default(0)
+  lastTriggeredAt DateTime?
+  createdAt      DateTime @default(now())
+
+  events AlertEvent[]
+}
+
+model AlertEvent {
+  id        String   @id @default(cuid())
+  alertId   String
+  price     Float
+  message   String
+  createdAt DateTime @default(now())
+
+  alert Alert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+}
+
+model WatchItem {
+  id        String   @id @default(cuid())
+  symbol    String   @unique
+  createdAt DateTime @default(now())
+}
+
+model Drawing {
+  id        String   @id @default(cuid())
+  symbol    String
+  interval  String
+  tool      String   // trendline | hline | rect | fib
+  points    String   // JSON array of {time, price}
+  color     String   @default("#2962FF")
+  createdAt DateTime @default(now())
+}
