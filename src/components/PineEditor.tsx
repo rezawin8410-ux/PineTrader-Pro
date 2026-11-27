@@ -70,7 +70,7 @@ function pineStream() {
 
 const pineLang = new LanguageSupport(pineStream())
 
-// dark highlighting theme via EditorView.theme + highlight classes
+// dark/light highlighting themes via EditorView.theme + highlight classes
 const pineHighlight = EditorView.theme({
   '&': { color: '#d1d4dc' },
   '.cm-keyword': { color: '#ff7b53' },
@@ -86,17 +86,35 @@ const pineHighlight = EditorView.theme({
   '.cm-content': { direction: 'ltr' },
 })
 
+const pineHighlightLight = EditorView.theme({
+  '&': { color: '#24292e', backgroundColor: '#ffffff' },
+  '.cm-gutters': { backgroundColor: '#f0f2f7', color: '#8b8f9a', border: 'none' },
+  '.cm-activeLine': { backgroundColor: 'rgba(41,98,255,0.06)' },
+  '.cm-keyword': { color: '#d12f1f' },
+  '.cm-namespace': { color: '#9c27b0' },
+  '.cm-builtin': { color: '#0b7285' },
+  '.cm-string': { color: '#22863a' },
+  '.cm-number': { color: '#b25f00' },
+  '.cm-comment': { color: '#8a9099', fontStyle: 'italic' },
+  '.cm-atom': { color: '#b25f00' },
+  '.cm-operator': { color: '#0b7285' },
+  '.cm-variableName': { color: '#24292e' },
+  '.cm-line': { direction: 'ltr', textAlign: 'left' },
+  '.cm-content': { direction: 'ltr' },
+})
+
 export interface PineEditorProps {
   value: string
   onChange?: (v: string) => void
   readOnly?: boolean
   minHeight?: string
+  theme?: 'dark' | 'light'
 }
 
-export function PineEditor({ value, onChange, readOnly, minHeight = '220px' }: PineEditorProps) {
+export function PineEditor({ value, onChange, readOnly, minHeight = '220px', theme = 'dark' }: PineEditorProps) {
   const extensions = useMemo(
-    () => [pineLang, pineHighlight, EditorView.lineWrapping],
-    []
+    () => [pineLang, theme === 'light' ? pineHighlightLight : pineHighlight, EditorView.lineWrapping],
+    [theme]
   )
   return (
     <div dir="ltr" style={{ minHeight }} className="overflow-hidden rounded-md border border-border">
@@ -115,7 +133,7 @@ export function PineEditor({ value, onChange, readOnly, minHeight = '220px' }: P
           highlightSelectionMatches: false,
           tabSize: 4,
         }}
-        theme="dark"
+        theme={theme === 'light' ? 'light' : 'dark'}
         height={minHeight}
         style={{ fontSize: 13 }}
       />

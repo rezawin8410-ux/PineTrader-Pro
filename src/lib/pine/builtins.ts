@@ -537,6 +537,237 @@ function taFixnan(ctx: BuiltinCtx): PineValue {
   return d.last
 }
 
+function taCci(ctx: BuiltinCtx): PineValue {
+  const src = ctx.num(0)
+  const len = Math.max(1, ctx.int(1, undefined, 20) ?? 20)
+  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+  const d = ctx.state.data as { win: number[] }
+  if (src === null) return null
+  pushWindow(d.win, src, len)
+  if (!windowHas(d.win, len)) return null
+  const mean = windowMean(d.win)!
+  let md = 0
+  for (const x of d.win) md += Math.abs(x - mean)
+  md /= len
+  if (md === 0) return 0
+  return (src - mean) / (0.015 * md)
+}
+
+function taMfi(ctx: BuiltinCtx): PineValue {
+  const tp = ctx.num(0)
+  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+  if (!ctx.state.data)
+    ctx.state.data = {
+      pos: [] as number[],
+      neg: [] as number[],
+      prevTp: null as number | null,
+    }
+  const d = ctx.state.data as { pos: number[]; neg: number[]; prevTp: number | null }
+  if (tp === null) return d.prevTp === null ? null : 50
+  const vol = ctx.rt.bar.volume || 0
+  if (d.prevTp !== null) {
+    const flow = tp * vol
+    pushWindow(d.pos, tp > d.prevTp ? flow : 0, len)
+    pushWindow(d.neg, tp < d.prevTp ? flow : 0, len)
+  } else {
+    pushWindow(d.pos, 0, len)
+    pushWindow(d.neg, 0, len)
+  }
+  d.prevTp = tp
+  if (!windowHas(d.pos, len) || !windowHas(d.neg, len)) return null
+  const sp = d.pos.reduce((a, b) => a + b, 0)
+  const sn = d.neg.reduce((a, b) => a + b, 0)
+  if (sp + sn === 0) return 50
+  return 100 - 100 / (1 + sp / sn)
+}
+
+function taWpr(ctx: BuiltinCtx): PineValue {
+  const len = Math.max(1, ctx.int(0, undefined, 14) ?? 14)
+  const b = ctx.rt.bar
+  if (!ctx.state.data) ctx.state.data = { highs: [] as number[], lows: [] as number[] }
+  const d = ctx.state.data as { highs: number[]; lows: number[] }
+  pushWindow(d.highs, b.high, len)
+  pushWindow(d.lows, b.low, len)
+  if (!windowHas(d.highs, len) || !windowHas(d.lows, len)) return null
+  const hh = Math.max(...d.highs)
+  const ll = Math.min(...d.lows)
+  if (hh === ll) return -50
+  return ((hh - b.close) / (hh - ll)) * -100
+}
+
+function taRoc(ctx: BuiltinCtx): PineValue {
+  const src = ctx.num(0)
+  const len = Math.max(1, ctx.int(1, undefined, 10) ?? 10)
+  if (!ctx.state.data) ctx.state.data = { buf: [] as number[] }
+  const d = ctx.state.data as { buf: number[] }
+  if (src === null) return null
+  pushWindow(d.buf, src, len + 1)
+  if (d.buf.length < len + 1 || d.buf.some((x) => isNaN(x))) return null
+  const old = d.buf[0]
+  if (old === 0) return null
+  return ((src - old) / old) * 100
+}
+
+function taSar(ctx: BuiltinCtx): PineValue {
+  const start = ctx.num(0, undefined, 0.02) ?? 0.02
+  const inc = ctx.num(1, undefined, 0.02) ?? 0.02
+  const maxAf = ctx.num(2, undefined, 0.2) ?? 0.2
+  if (!ctx.state.data)
+    ctx.state.data = {
+      trend: 1,
+      ep: null as number | null,
+      af: start,
+      sar: null as number | null,
+    }
+  const d = ctx.state.data as {
+    trend: number
+    ep: number | null
+    af: number
+    sar: number | null
+  }
+  const rt = ctx.rt
+  const b = rt.bar
+  const prev = rt.i > 0 ? rt.bars[rt.i - 1] : null
+  if (d.sar === null || d.ep === null) {
+    d.sar = b.low
+    d.ep = b.high
+    d.trend = 1
+    d.af = start
+    return d.sar
+  }
+  let sar = d.sar + d.af * (d.ep - d.sar)
+  if (d.trend === 1) {
+    if (prev) sar = Math.min(sar, prev.low)
+    if (b.high > d.ep) {
+      d.ep = b.high
+      d.af = Math.min(d.af + inc, maxAf)
+    }
+    if (sar > b.low) {
+      d.trend = -1
+      sar = d.ep
+      d.ep = b.low
+      d.af = start
+    }
+  } else {
+    if (prev) sar = Math.max(sar, prev.high)
+    if (b.low < d.ep) {
+      d.ep = b.low
+      d.af = Math.min(d.af + inc, maxAf)
+    }
+    if (sar < b.high) {
+      d.trend = 1
+      sar = d.ep
+      d.ep = b.high
+      d.af = start
+    }
+  }
+  d.sar = sar
+  return sar
+}
+
+function taKc(ctx: BuiltinCtx): PineValue {
+  const src = ctx.num(0)
+  const len = Math.max(1, ctx.int(1, undefined, 20) ?? 20)
+  const mult = ctx.num(2, undefined, 2) ?? 2
+  if (!ctx.state.data)
+    ctx.state.data = { maPrev: null as number | null, rangeSum: [] as number[] }
+  const d = ctx.state.data as { maPrev: number | null; rangeSum: number[] }
+  if (src === null) return null
+  const alpha = 1 / len
+  d.maPrev = d.maPrev === null ? src : alpha * src + (1 - alpha) * d.maPrev
+  pushWindow(d.rangeSum, trueRange(ctx.rt), len)
+  if (!windowHas(d.rangeSum, len) || d.maPrev === null) return null
+  const rangeMean = d.rangeSum.reduce((a, b) => a + b, 0) / len
+  const mid = d.maPrev
+  return [mid + mult * rangeMean, mid, mid - mult * rangeMean]
+}
+
+function taDmi(ctx: BuiltinCtx): PineValue {
+  const diLen = Math.max(1, ctx.int(0, undefined, 14) ?? 14)
+  const adxLen = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+  if (!ctx.state.data)
+    ctx.state.data = {
+      trS: null as number | null,
+      pS: null as number | null,
+      mS: null as number | null,
+      adx: null as number | null,
+      dxCount: 0,
+      dxSum: 0,
+      adxReady: false,
+      prevHigh: null as number | null,
+      prevLow: null as number | null,
+    }
+  const d = ctx.state.data as {
+    trS: number | null
+    pS: number | null
+    mS: number | null
+    adx: number | null
+    dxCount: number
+    dxSum: number
+    adxReady: boolean
+    prevHigh: number | null
+    prevLow: number | null
+  }
+  const b = ctx.rt.bar
+  const tr = trueRange(ctx.rt)
+  let plusDM = 0
+  let minusDM = 0
+  if (d.prevHigh !== null && d.prevLow !== null) {
+    const up = b.high - d.prevHigh
+    const down = d.prevLow - b.low
+    if (up > down && up > 0) plusDM = up
+    if (down > up && down > 0) minusDM = down
+  }
+  d.prevHigh = b.high
+  d.prevLow = b.low
+  const a = 1 / diLen
+  d.trS = d.trS === null ? tr : a * tr + (1 - a) * d.trS
+  d.pS = d.pS === null ? plusDM : a * plusDM + (1 - a) * d.pS
+  d.mS = d.mS === null ? minusDM : a * minusDM + (1 - a) * d.mS
+  if (d.trS === null || d.trS === 0 || d.pS === null || d.mS === null) return null
+  const dip = (100 * d.pS) / d.trS
+  const dim = (100 * d.mS) / d.trS
+  const sum = dip + dim
+  const dx = sum === 0 ? 0 : (100 * Math.abs(dip - dim)) / sum
+  // Wilder-smooth ADX over adxLen once DI values exist
+  d.dxCount++
+  if (!d.adxReady) {
+    d.dxSum += dx
+    if (d.dxCount >= adxLen) {
+      d.adx = d.dxSum / adxLen
+      d.adxReady = true
+    }
+  } else {
+    d.adx = ((d.adx ?? 0) * (adxLen - 1) + dx) / adxLen
+  }
+  return [dip, dim, d.adx]
+}
+
+function pivotFn(kind: 'high' | 'low'): BuiltinFn {
+  return (ctx: BuiltinCtx) => {
+    const src = ctx.num(0)
+    const left = Math.max(1, ctx.int(1, undefined, 5) ?? 5)
+    const right = Math.max(1, ctx.int(2, undefined, 5) ?? 5)
+    if (!ctx.state.data) ctx.state.data = { buf: [] as number[] }
+    const d = ctx.state.data as { buf: number[] }
+    if (src === null) return null
+    const need = left + right + 1
+    d.buf.push(src)
+    if (d.buf.length > need) d.buf.shift()
+    if (d.buf.length < need) return null
+    const center = d.buf[need - 1 - right]
+    let isPivot = true
+    for (let k = 0; k < need; k++) {
+      if (k === need - 1 - right) continue
+      if (kind === 'high' ? d.buf[k] >= center : d.buf[k] <= center) {
+        isPivot = false
+        break
+      }
+    }
+    return isPivot ? center : null
+  }
+}
+
 // ---------- math.* ----------
 
 const M = Math
@@ -1139,7 +1370,15 @@ export const NS_TA: Record<string, BuiltinFn> = {
   linreg: taLinreg,
   obv: taObv,
   fixnan: taFixnan,
-  pivotpoint: () => null,
+  cci: taCci,
+  mfi: taMfi,
+  wpr: taWpr,
+  roc: taRoc,
+  sar: taSar,
+  kc: taKc,
+  dmi: taDmi,
+  pivothigh: pivotFn('high'),
+  pivotlow: pivotFn('low'),
 }
 
 export { NS_MATH, NS_STR, NS_COLOR, NS_INPUT }

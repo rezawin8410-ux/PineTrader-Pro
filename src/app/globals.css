@@ -80,6 +80,43 @@
   --sidebar-ring: #2962ff;
 }
 
+/* TradingView light theme (toggled via .light-theme on <html>) */
+.light-theme {
+  --background: #ffffff;
+  --foreground: #131722;
+  --card: #f8f9fd;
+  --card-foreground: #131722;
+  --popover: #ffffff;
+  --popover-foreground: #131722;
+  --primary: #2962ff;
+  --primary-foreground: #ffffff;
+  --secondary: #e0e3eb;
+  --secondary-foreground: #131722;
+  --muted: #e0e3eb;
+  --muted-foreground: #6a6d78;
+  --accent: #e0e3eb;
+  --accent-foreground: #131722;
+  --destructive: #f23645;
+  --border: #d6d9e0;
+  --input: #d6d9e0;
+  --ring: #2962ff;
+  --sidebar: #f8f9fd;
+  --sidebar-foreground: #131722;
+  --sidebar-primary: #2962ff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e0e3eb;
+  --sidebar-accent-foreground: #131722;
+  --sidebar-border: #d6d9e0;
+  --sidebar-ring: #2962ff;
+}
+
+.light-theme ::-webkit-scrollbar-thumb {
+  background: #c5c8d0;
+}
+.light-theme ::-webkit-scrollbar-thumb:hover {
+  background: #a8abb5;
+}
+
 * {
   border-color: var(--border);
 }

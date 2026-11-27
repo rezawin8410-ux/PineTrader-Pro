@@ -1,11 +1,13 @@
 'use client'
 
-// Pine Studio — code editor, params panel, console, save, add to chart
+// Pine Studio — code editor, params panel, console, save, add to chart,
+// language dictionary, debug panel, import/export, version history
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '@/lib/store/app'
 import { useKlines } from '@/lib/store/klines'
 import { runPineScript } from '@/lib/pine/engine'
-import { PINE_TEMPLATES, STARTER_SCRIPT } from '@/lib/pine/examples'
+import { PINE_TEMPLATES, STARTER_SCRIPT, TEMPLATE_CATEGORIES } from '@/lib/pine/examples'
+import { PINE_REFERENCE, REF_GROUPS } from '@/lib/pine/reference'
 import type { RunResult, InputDesc } from '@/lib/pine/types'
 import { PineEditor } from '@/components/PineEditor'
 import { BacktestPanel } from '@/components/panels/BacktestPanel'
@@ -20,10 +22,16 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
-  Bug,
   Trash2,
   FileCode,
   Bot,
+  BookOpen,
+  Bug,
+  Upload,
+  Download,
+  History,
+  RotateCcw,
+  Search,
 } from 'lucide-react'
 
 interface SavedScript {
@@ -33,8 +41,15 @@ interface SavedScript {
   updatedAt: string
 }
 
+interface ScriptVersion {
+  id: string
+  createdAt: string
+  preview: string
+}
+
 export function PineStudio() {
   const lang = useApp((s) => s.lang)
+  const theme = useApp((s) => s.theme)
   const symbol = useApp((s) => s.symbol)
   const interval = useApp((s) => s.interval)
   const addIndicator = useApp((s) => s.addIndicator)
@@ -49,10 +64,22 @@ export function PineStudio() {
   const [running, setRunning] = useState(false)
   const [showParams, setShowParams] = useState(true)
   const [showScripts, setShowScripts] = useState(false)
+  const [tplCategory, setTplCategory] = useState<string>('all')
+  const [tplSearch, setTplSearch] = useState('')
   const [showBacktest, setShowBacktest] = useState(false)
   const [saveName, setSaveName] = useState('')
   const [showSaveDialog, setShowSaveDialog] = useState(false)
-  const listRef = useRef<HTMLDivElement>(null)
+  const [showDict, setShowDict] = useState(false)
+  const [dictSearch, setDictSearch] = useState('')
+  const [dictGroup, setDictGroup] = useState<string>('all')
+  const [showDebug, setShowDebug] = useState(false)
+  const [showVersions, setShowVersions] = useState(false)
+  const [versions, setVersions] = useState<ScriptVersion[]>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const showDebugRef = useRef(false)
+  useEffect(() => {
+    showDebugRef.current = showDebug
+  }, [showDebug])
 
   const refreshSaved = useCallback(() => {
     fetch('/api/scripts')
@@ -66,7 +93,8 @@ export function PineStudio() {
   }, [refreshSaved])
 
   const runScript = useCallback(
-    (overrides?: Record<number, number | boolean | string>) => {
+    (overrides?: Record<number, number | boolean | string>, debug?: boolean) => {
+      const withDebug = debug ?? showDebugRef.current
       if (!bars.length) {
         toast.error(lang === 'fa' ? 'دیتای چارت هنوز بارگذاری نشده' : 'Chart data not loaded yet')
         return
@@ -78,6 +106,7 @@ export function PineStudio() {
           symbol,
           timeFrame: interval,
           paramOverrides: overrides ?? params,
+          debug: withDebug,
         })
         setResult(res)
         setRunning(false)
@@ -104,7 +133,7 @@ export function PineStudio() {
     const next = { ...params, [inp.id]: value }
     setParams(next)
     if (bars.length) {
-      const res = runPineScript(code, bars, { symbol, timeFrame: interval, paramOverrides: next })
+      const res = runPineScript(code, bars, { symbol, timeFrame: interval, paramOverrides: next, debug: showDebug })
       setResult(res)
     }
   }
@@ -189,7 +218,76 @@ export function PineStudio() {
     setShowScripts(false)
   }
 
+  // ---- import / export ----
+  const exportScript = () => {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${(name || 'script').replace(/\s+/g, '-').toLowerCase()}.pine`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+
+  const importFile = async (file: File) => {
+    try {
+      const text = await file.text()
+      setCode(text)
+      setName(file.name.replace(/\.(pine|txt)$/i, ''))
+      setScriptId(null)
+      setParams({})
+      setResult(null)
+      toast.success(t('imported', lang))
+    } catch {
+      toast.error(t('error', lang))
+    }
+  }
+
+  // ---- versions ----
+  const openVersions = async () => {
+    if (!scriptId) return
+    setShowVersions(true)
+    try {
+      const r = await fetch(`/api/scripts/${scriptId}/versions`).then((x) => x.json())
+      setVersions(r.data || [])
+    } catch {}
+  }
+
+  const restoreVersion = async (v: ScriptVersion) => {
+    if (!scriptId) return
+    try {
+      const r = await fetch(`/api/scripts/${scriptId}/versions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ versionId: v.id }),
+      }).then((x) => x.json())
+      if (r.data?.code) {
+        setCode(r.data.code)
+        setResult(null)
+        setParams({})
+        setShowVersions(false)
+        toast.success(t('restored', lang))
+      }
+    } catch {}
+  }
+
+  // ---- dictionary insert ----
+  const insertIntoCode = (text: string) => {
+    setCode((prev) => prev + (prev.endsWith('\n') ? '' : '\n') + text + '\n')
+  }
+
   const errorLine = result?.error?.line ?? 0
+  const filteredDict = PINE_REFERENCE.filter((e) => {
+    if (dictGroup !== 'all' && e.group !== dictGroup) return false
+    if (!dictSearch) return true
+    const q = dictSearch.toLowerCase()
+    return e.name.toLowerCase().includes(q) || e.desc.toLowerCase().includes(q) || e.descFa.includes(dictSearch)
+  })
+  const filteredTemplates = PINE_TEMPLATES.filter((tp) => {
+    if (tplCategory !== 'all' && tp.category !== tplCategory) return false
+    if (!tplSearch) return true
+    const q = tplSearch.toLowerCase()
+    return tp.name.toLowerCase().includes(q) || tp.nameFa.includes(tplSearch)
+  })
 
   return (
     <div className="flex h-full flex-col gap-2 overflow-hidden p-2">
@@ -200,7 +298,7 @@ export function PineStudio() {
           className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
         >
           <FileCode className="h-3.5 w-3.5" />
-          {t('templates', lang)}
+          {t('templates', lang)} ({PINE_TEMPLATES.length})
           {showScripts ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
         </button>
         <button
@@ -244,6 +342,62 @@ export function PineStudio() {
             {t('backtest', lang)}
           </button>
         )}
+        {/* tools menu */}
+        <button
+          onClick={() => setShowDict(true)}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+          title={t('dictionaryHint', lang)}
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          {t('dictionary', lang)}
+        </button>
+        <button
+          onClick={() => {
+            setShowDebug((v) => !v)
+            if (!showDebug) runScript(undefined, true)
+          }}
+          className={cn(
+            'flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium',
+            showDebug ? 'bg-yellow-600 text-white' : 'bg-secondary hover:bg-secondary/70'
+          )}
+        >
+          <Bug className="h-3.5 w-3.5" />
+          {t('debug', lang)}
+        </button>
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+        >
+          <Upload className="h-3.5 w-3.5" />
+          {t('importScript', lang)}
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pine,.txt,.pine"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            if (f) importFile(f)
+            e.target.value = ''
+          }}
+        />
+        <button
+          onClick={exportScript}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+        >
+          <Download className="h-3.5 w-3.5" />
+          {t('exportScript', lang)}
+        </button>
+        {scriptId && (
+          <button
+            onClick={openVersions}
+            className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+          >
+            <History className="h-3.5 w-3.5" />
+            {t('versionHistory', lang)}
+          </button>
+        )}
         <span className="ms-auto rounded bg-secondary px-2 py-1 text-[11px] text-muted-foreground" dir="ltr">
           {name} · {symbol} · {interval}
         </span>
@@ -251,19 +405,53 @@ export function PineStudio() {
 
       {/* templates drawer */}
       {showScripts && (
-        <div ref={listRef} className="grid max-h-44 grid-cols-2 gap-1.5 overflow-y-auto rounded-lg bg-card p-2 sm:grid-cols-3 md:grid-cols-4">
-          {PINE_TEMPLATES.map((tpl) => (
+        <div className="max-h-52 overflow-y-auto rounded-lg bg-card p-2">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            <div className="relative">
+              <Search className="absolute start-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+              <input
+                value={tplSearch}
+                onChange={(e) => setTplSearch(e.target.value)}
+                placeholder={t('searchFn', lang)}
+                className="h-7 w-36 rounded bg-secondary ps-7 text-[11px] outline-none"
+              />
+            </div>
             <button
-              key={tpl.id}
-              onClick={() => loadTemplate(tpl.id)}
-              className="rounded-md bg-secondary/60 p-2 text-start transition-colors hover:bg-secondary"
+              onClick={() => setTplCategory('all')}
+              className={cn(
+                'rounded px-2 py-1 text-[10px] font-medium',
+                tplCategory === 'all' ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground'
+              )}
             >
-              <span className="block truncate text-[11px] font-semibold">{lang === 'fa' ? tpl.nameFa : tpl.name}</span>
-              <span className="text-[9px] text-muted-foreground">{tpl.kind}</span>
+              {t('all', lang)}
             </button>
-          ))}
+            {TEMPLATE_CATEGORIES.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => setTplCategory(c.id)}
+                className={cn(
+                  'rounded px-2 py-1 text-[10px] font-medium',
+                  tplCategory === c.id ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground'
+                )}
+              >
+                {lang === 'fa' ? c.labelFa : c.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4">
+            {filteredTemplates.map((tpl) => (
+              <button
+                key={tpl.id}
+                onClick={() => loadTemplate(tpl.id)}
+                className="rounded-md bg-secondary/60 p-2 text-start transition-colors hover:bg-secondary"
+              >
+                <span className="block truncate text-[11px] font-semibold">{lang === 'fa' ? tpl.nameFa : tpl.name}</span>
+                <span className="text-[9px] text-muted-foreground">{tpl.kind} · {tpl.category}</span>
+              </button>
+            ))}
+          </div>
           {savedList.length > 0 && (
-            <div className="col-span-full mt-1 border-t border-border pt-2">
+            <div className="mt-2 border-t border-border pt-2">
               <p className="mb-1.5 text-[10px] font-medium text-muted-foreground">{t('savedScripts', lang)}</p>
               <div className="flex flex-wrap gap-1.5">
                 {savedList.map((s) => (
@@ -309,17 +497,80 @@ export function PineStudio() {
 
       {/* editor */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <PineEditor value={code} onChange={setCode} minHeight="100%" />
+        <PineEditor value={code} onChange={setCode} minHeight="100%" theme={theme} />
       </div>
 
+      {/* debug panel */}
+      {showDebug && (
+        <div className="max-h-40 shrink-0 overflow-y-auto rounded-lg border border-yellow-600/30 bg-yellow-500/5 p-2">
+          <p className="mb-1.5 text-[10px] font-bold text-yellow-500">
+            {t('debugVars', lang)} — {t('debugHint', lang)}
+          </p>
+          {result?.ok && result.debugVars && result.debugVars.length > 0 ? (
+            <table className="w-full text-[10px] tabular-nums" dir="ltr">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="p-1 text-start font-medium">{t('variable', lang)}</th>
+                  <th className="p-1 text-start font-medium">var</th>
+                  <th className="p-1 text-end font-medium">{t('lastValue', lang)}</th>
+                  <th className="p-1 text-end font-medium">{t('minMax', lang)}</th>
+                  <th className="p-1 text-start font-medium">sparkline</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.debugVars.slice(0, 24).map((v) => {
+                  const nums = v.series.filter((x): x is number => x !== null && Number.isFinite(x))
+                  const min = nums.length ? Math.min(...nums) : null
+                  const max = nums.length ? Math.max(...nums) : null
+                  const range = max !== null && min !== null ? max - min || 1 : 1
+                  const spark = v.series
+                    .map((x, i) => {
+                      if (x === null || !Number.isFinite(x)) return null
+                      const px = (i / Math.max(1, v.series.length - 1)) * 80
+                      const py = 14 - ((x - (min ?? 0)) / range) * 12
+                      return `${px.toFixed(1)},${py.toFixed(1)}`
+                    })
+                    .filter(Boolean)
+                    .join(' ')
+                  return (
+                    <tr key={v.name} className="border-t border-border/50">
+                      <td className="p-1 font-mono text-yellow-400">{v.name}</td>
+                      <td className="p-1 text-muted-foreground">{v.isVar ? 'var' : ''}</td>
+                      <td className="p-1 text-end font-medium">
+                        {typeof v.last === 'number'
+                          ? v.last.toPrecision(6)
+                          : v.last !== null && typeof v.last === 'object' && '__source' in v.last
+                            ? String((v.last as { __source: string }).__source)
+                            : String(v.last ?? 'na')}
+                      </td>
+                      <td className="p-1 text-end text-muted-foreground">
+                        {min !== null ? `${min.toPrecision(4)} / ${max?.toPrecision(4)}` : '—'}
+                      </td>
+                      <td className="p-1">
+                        <svg width="80" height="14">
+                          <polyline points={spark} fill="none" stroke="#eab308" strokeWidth="1" />
+                        </svg>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <p className="p-2 text-[10px] text-muted-foreground">{lang === 'fa' ? 'ابتدا با دیباگ فعال اجرا کنید' : 'Run the script with debug enabled'}</p>
+          )}
+        </div>
+      )}
+
       {/* console */}
-      <div className="max-h-28 shrink-0 overflow-y-auto rounded-lg bg-black/40 p-2 font-mono text-[11px]" dir="ltr">
+      <div className="max-h-24 shrink-0 overflow-y-auto rounded-lg bg-black/40 p-2 font-mono text-[11px]" dir="ltr">
         {result === null ? (
           <p className="text-muted-foreground">{'// '} {t('console', lang)} — press Run</p>
         ) : result.ok ? (
           <p className="text-green-400">
             ✓ {t('compiled', lang)} — {result.plots.length} {t('plotsFound', lang)}, {result.inputs.length}{' '}
             {t('inputsFound', lang)}, {result.bars} bars, {t('runTime', lang)}: {result.runtimeMs}ms
+            {result.debugVars ? `, debug: ${result.debugVars.length} vars` : ''}
           </p>
         ) : (
           <p className="text-red-400">
@@ -329,7 +580,18 @@ export function PineStudio() {
       </div>
 
       {/* backtest sheet */}
-      <BacktestPanel open={showBacktest} onOpenChange={setShowBacktest} result={result} lang={lang} />
+      <BacktestPanel
+        open={showBacktest}
+        onOpenChange={setShowBacktest}
+        baseResult={result}
+        code={code}
+        bars={bars}
+        symbol={symbol}
+        interval={interval}
+        params={params}
+        lang={lang}
+        onApplyParams={(p) => setParams((prev) => ({ ...prev, ...p }))}
+      />
 
       {/* save dialog */}
       {showSaveDialog && (
@@ -350,6 +612,113 @@ export function PineStudio() {
                 {t('save', lang)}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* dictionary dialog */}
+      {showDict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" onClick={() => setShowDict(false)}>
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl bg-card p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-bold">
+                <BookOpen className="h-4 w-4 text-primary" />
+                {t('dictionary', lang)} ({PINE_REFERENCE.length})
+              </h3>
+              <button onClick={() => setShowDict(false)} className="rounded-md p-1.5 hover:bg-secondary">
+                ✕
+              </button>
+            </div>
+            <p className="mb-2 text-[11px] text-muted-foreground">{t('dictionaryHint', lang)}</p>
+            <input
+              value={dictSearch}
+              onChange={(e) => setDictSearch(e.target.value)}
+              placeholder={t('searchFn', lang)}
+              className="mb-2 w-full rounded-md bg-secondary px-3 py-2 text-xs outline-none"
+              dir="ltr"
+            />
+            <div className="mb-2 flex flex-wrap gap-1">
+              <button
+                onClick={() => setDictGroup('all')}
+                className={cn('rounded px-2 py-1 text-[10px] font-medium', dictGroup === 'all' ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground')}
+              >
+                {t('all', lang)}
+              </button>
+              {REF_GROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => setDictGroup(g.id)}
+                  className={cn('rounded px-2 py-1 text-[10px] font-medium', dictGroup === g.id ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground')}
+                >
+                  {lang === 'fa' ? g.labelFa : g.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pe-1">
+              {filteredDict.map((e) => (
+                <div key={e.name} className="rounded-lg bg-secondary/50 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="text-[11px] font-bold text-primary" dir="ltr">{e.name}</code>
+                    <button
+                      onClick={() => {
+                        insertIntoCode(e.example)
+                        setShowDict(false)
+                        toast.success(t('insert', lang) + ' ✓')
+                      }}
+                      className="rounded bg-primary px-2 py-1 text-[10px] font-bold text-white"
+                    >
+                      {t('insert', lang)}
+                    </button>
+                  </div>
+                  <code className="mt-0.5 block text-[10px] text-muted-foreground" dir="ltr">{e.sig}</code>
+                  <p className="mt-1 text-[11px]">{lang === 'fa' ? e.descFa : e.desc}</p>
+                  <pre className="mt-1 overflow-x-auto rounded bg-black/40 p-1.5 text-[10px] text-green-400" dir="ltr">
+                    {e.example}
+                  </pre>
+                </div>
+              ))}
+              {filteredDict.length === 0 && (
+                <p className="py-6 text-center text-xs text-muted-foreground">{t('na', lang)}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* versions dialog */}
+      {showVersions && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" onClick={() => setShowVersions(false)}>
+          <div className="flex max-h-[70vh] w-full max-w-md flex-col rounded-xl bg-card p-4" onClick={(e) => e.stopPropagation()}>
+            <h3 className="mb-2 text-sm font-bold">{t('versionHistory', lang)}</h3>
+            {versions.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">{t('noVersions', lang)}</p>
+            ) : (
+              <div className="flex flex-col gap-1.5 overflow-y-auto">
+                {versions.map((v) => (
+                  <div key={v.id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/50 p-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-[11px]" dir="ltr">{v.preview}</p>
+                      <p className="text-[10px] text-muted-foreground" dir="ltr">
+                        {new Date(v.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => restoreVersion(v)}
+                      className="flex shrink-0 items-center gap-1 rounded bg-primary px-2 py-1 text-[10px] font-bold text-white"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {t('restore', lang)}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <button onClick={() => setShowVersions(false)} className="mt-3 rounded-md bg-secondary py-2 text-xs">
+              {t('close', lang)}
+            </button>
           </div>
         </div>
       )}

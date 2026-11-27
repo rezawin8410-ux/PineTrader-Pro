@@ -14,6 +14,7 @@ import {
   BinExpr,
   UnExpr,
   TernExpr,
+  ArrExpr,
   IfExpr,
   IfStmt,
   DeclStmt,
@@ -49,6 +50,8 @@ import {
   BuiltinFn,
   BuiltinArg,
   NodeState,
+  BacktestSettings,
+  DebugVar,
 } from './types'
 import { NS_TA, NS_MATH, NS_STR, NS_COLOR, NS_INPUT, TOPLEVEL } from './builtins'
 
@@ -163,6 +166,7 @@ interface RuntimeOptions {
   symbol: string
   timeFrame: string
   paramOverrides: Record<number, number | boolean | string>
+  backtest?: Partial<BacktestSettings>
 }
 
 interface StrategyRuntime {
@@ -183,6 +187,28 @@ interface StrategyRuntime {
   brackets: { stop?: number | null; limit?: number | null; fromId?: string } | null
   commissionPct: number
   initialCapital: number
+  slippagePct: number
+  positionMode: 'percent' | 'fixed' | 'risk'
+  positionValue: number
+  commissionPaid: number
+}
+
+const TF_MS: Record<string, number> = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '6h': 21_600_000,
+  '8h': 28_800_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+  '3d': 259_200_000,
+  '1w': 604_800_000,
+  '1M': 2_592_000_000,
 }
 
 // ---------- Runtime ----------
@@ -262,17 +288,26 @@ export class PineRuntime {
       commissionPct: 0.05,
       pyramiding: 0,
     }
+    const bt = this.backtestOpts
+    const ic = bt.initialCapital ?? 10000
+    const comm = bt.commissionPct ?? this.meta.commissionPct
+    this.meta.initialCapital = ic
+    this.meta.commissionPct = comm
     this.strategy = {
       position: null,
-      cash: 10000,
-      equity: 10000,
+      cash: ic,
+      equity: ic,
       equityCurve: [],
       trades: [],
       pendingEntry: null,
       pendingClose: false,
       brackets: null,
-      commissionPct: 0.05,
-      initialCapital: 10000,
+      commissionPct: comm,
+      initialCapital: ic,
+      slippagePct: bt.slippagePct ?? 0,
+      positionMode: bt.positionMode ?? 'percent',
+      positionValue: bt.positionValue ?? 100,
+      commissionPaid: 0,
     }
     this.funcs = new Map()
   }
@@ -300,11 +335,16 @@ export class PineRuntime {
 
   // ---------- main run ----------
 
+  private backtestOpts: Partial<BacktestSettings> = {}
+  private constVars = new Map<string, PineValue>()
+
   run(program: Program, opts: RuntimeOptions): void {
     this.program = program
     this.symbol = opts.symbol
     this.timeFrame = opts.timeFrame
     this.paramOverrides = opts.paramOverrides
+    this.backtestOpts = opts.backtest ?? {}
+    this.constVars = new Map()
     this.reset()
     if (this.n === 0) return
 
@@ -403,15 +443,19 @@ export class PineRuntime {
     }
   }
 
-  private closePosition(price: number, index: number, reason: string) {
+  private closePosition(priceRaw: number, index: number, reason: string) {
     const st = this.strategy!
     const pos = st.position
     if (!pos) return
+    // slippage: unfavorable fill on exit
+    const slip = st.slippagePct / 100
+    const price = pos.side === 'long' ? priceRaw * (1 - slip) : priceRaw * (1 + slip)
     const gross =
       pos.side === 'long'
         ? (price - pos.entryPrice) * pos.qty
         : (pos.entryPrice - price) * pos.qty
     const commission = ((pos.entryPrice + price) * pos.qty * st.commissionPct) / 100
+    st.commissionPaid += commission
     const pnl = gross - commission
     st.cash += pnl
     st.equity = st.cash
@@ -439,9 +483,29 @@ export class PineRuntime {
       if (st.position.side === side) return // pyramiding not supported beyond 1
       this.closePosition(this.bars[this.i].close, this.i, 'reverse')
     }
-    const price = this.bars[this.i].close
-    const equity = st.cash
-    const qty = equity * 0.98 / price // ~100% of equity, 2% buffer
+    const priceRaw = this.bars[this.i].close
+    const slip = st.slippagePct / 100
+    const price = side === 'long' ? priceRaw * (1 + slip) : priceRaw * (1 - slip)
+    // position sizing modes
+    let qty = 0
+    if (st.positionMode === 'fixed') {
+      const spend = Math.min(st.positionValue, st.cash * 0.995)
+      qty = spend / price
+    } else if (st.positionMode === 'risk') {
+      const stop = st.brackets?.stop
+      if (stop !== null && stop !== undefined && Math.abs(price - stop) > 1e-12) {
+        const riskAmount = (st.cash * st.positionValue) / 100
+        qty = riskAmount / Math.abs(price - stop)
+        const maxQty = (st.cash * 0.995) / price
+        if (qty > maxQty) qty = maxQty
+      } else {
+        qty = (st.cash * (st.positionValue || 100) * 0.98) / (100 * price)
+      }
+    } else {
+      const pct = st.positionValue > 0 ? Math.min(st.positionValue, 100) : 100
+      qty = (st.cash * pct * 0.98) / (100 * price)
+    }
+    if (qty <= 0 || !Number.isFinite(qty)) return
     st.position = {
       side,
       entryPrice: price,
@@ -451,6 +515,7 @@ export class PineRuntime {
       entryId: id,
     }
     const commission = (price * qty * st.commissionPct) / 100
+    st.commissionPaid += commission
     st.cash -= commission
   }
 
@@ -501,6 +566,33 @@ export class PineRuntime {
     }
     const finalEquity = st.equityCurve[this.n - 1] ?? st.initialCapital
     const openPos = this.strategy?.position
+    // sharpe (approx annualized from per-bar returns)
+    let sharpe = 0
+    const rets: number[] = []
+    for (let k = 1; k < st.equityCurve.length; k++) {
+      const prev = st.equityCurve[k - 1]
+      const cur = st.equityCurve[k]
+      if (prev > 0 && Number.isFinite(cur) && Number.isFinite(prev)) rets.push(cur / prev - 1)
+    }
+    if (rets.length > 4) {
+      const mean = rets.reduce((a, b) => a + b, 0) / rets.length
+      let variance = 0
+      for (const r of rets) variance += (r - mean) * (r - mean)
+      variance /= rets.length
+      const std = Math.sqrt(variance)
+      // bars per year from bar duration
+      const barMs = this.n > 1 ? (this.bars[1].time - this.bars[0].time) * 1000 : 3_600_000
+      const barsPerYear = barMs > 0 ? (365 * 24 * 3600 * 1000) / barMs : 8760
+      if (std > 0) sharpe = (mean / std) * Math.sqrt(barsPerYear)
+    }
+    // buy & hold comparison + market exposure
+    const firstClose = this.bars[0]?.close ?? 0
+    const lastClose = this.bars[this.n - 1]?.close ?? 0
+    const buyHoldPct = firstClose > 0 ? ((lastClose - firstClose) / firstClose) * 100 : 0
+    let barsInMarket = 0
+    for (const tr of st.trades) barsInMarket += tr.barsHeld
+    if (st.position) barsInMarket += this.n - st.position.entryIndex
+    const exposurePct = this.n > 0 ? (barsInMarket / this.n) * 100 : 0
     return {
       initialCapital: st.initialCapital,
       finalEquity,
@@ -517,6 +609,10 @@ export class PineRuntime {
       worstTradePct: trades.length ? Math.min(...trades.map((t) => t.pnlPct)) : 0,
       longTrades: trades.filter((t) => t.side === 'long').length,
       shortTrades: trades.filter((t) => t.side === 'short').length,
+      sharpe: Number.isFinite(sharpe) ? sharpe : 0,
+      buyHoldPct,
+      exposurePct,
+      commissionPaid: st.commissionPaid,
       equityCurve: st.equityCurve,
       trades: [...trades],
       openPosition: openPos
@@ -580,6 +676,10 @@ export class PineRuntime {
             // re-declaration of plain var on same bar (e.g. loop) — overwrite
           }
           cell.history[this.i] = this.evalExpr(s.expr, scope)
+        }
+        // track constants (inputs, literals) so request.security expressions can inline them
+        if (scope === this.globalScope && this.isStaticExpr(s.expr)) {
+          this.constVars.set(s.name, cell.history[this.i])
         }
         break
       }
@@ -701,6 +801,10 @@ export class PineRuntime {
         return this.evalUn(expr, scope)
       case 'tern':
         return this.evalTern(expr, scope)
+      case 'arr': {
+        // tuple/array literal — each item evaluated per bar
+        return (expr as ArrExpr).items.map((it) => this.evalExpr(it, scope))
+      }
       case 'index':
         return this.evalIndex(expr, scope)
       case 'call':
@@ -1095,8 +1199,7 @@ export class PineRuntime {
             return this.callStrategyMethod(name, expr, scope)
           }
           if (ns === 'request') {
-            // security() not supported — return null
-            return null
+            return this.evalRequestSecurity(name, expr, scope)
           }
         }
       }
@@ -1202,6 +1305,205 @@ export class PineRuntime {
     }
     if (name === 'cancel' || name === 'cancel_all') return null
     return null
+  }
+
+  // ---------- request.security (MTF) ----------
+
+  /** true when the expression is a compile-time constant (inputs, literals, const arithmetic) */
+  private isStaticExpr(e: unknown): boolean {
+    if (!e || typeof e !== 'object') return false
+    const node = e as Record<string, unknown>
+    switch (node.k) {
+      case 'num':
+      case 'str':
+      case 'bool':
+      case 'color':
+      case 'na':
+        return true
+      case 'ident':
+        return this.constVars.has(node.name as string)
+      case 'call': {
+        const callee = node.callee as { k?: string; obj?: { k?: string; name?: string }; name?: string } | undefined
+        return callee?.k === 'member' && (callee.obj as { k?: string })?.k === 'ident' && callee.obj?.name === 'input'
+      }
+      case 'member':
+        return false
+      case 'bin':
+      case 'un':
+      case 'tern': {
+        const vals = ['l', 'r', 'e', 'c', 'a', 'b'].map((key) => node[key]).filter((v) => v !== undefined)
+        return vals.every((v) => this.isStaticExpr(v))
+      }
+      default:
+        return false
+    }
+  }
+
+  /** Serialize an expression AST back to source so it can run inside a sub-runtime */
+  private exprToSource(e: Expr): string {
+    switch (e.k) {
+      case 'num':
+        return String(e.v)
+      case 'str':
+        return JSON.stringify(e.v)
+      case 'color':
+        return e.v
+      case 'bool':
+        return e.v ? 'true' : 'false'
+      case 'na':
+        return 'na'
+      case 'ident': {
+        if (this.constVars.has(e.name)) {
+          const v = this.constVars.get(e.name)
+          if (typeof v === 'string') return JSON.stringify(v)
+          if (typeof v === 'boolean') return v ? 'true' : 'false'
+          if (typeof v === 'number') return String(v)
+        }
+        return e.name
+      }
+      case 'member':
+        return `${this.exprToSource(e.obj)}.${e.name}`
+      case 'bin':
+        return `${this.exprToSource(e.l)} ${e.op} ${this.exprToSource(e.r)}`
+      case 'un':
+        return e.op === 'not' ? `not ${this.exprToSource(e.e)}` : `${e.op}${this.exprToSource(e.e)}`
+      case 'tern':
+        return `${this.exprToSource(e.c)} ? ${this.exprToSource(e.a)} : ${this.exprToSource(e.b)}`
+      case 'index':
+        return `${this.exprToSource(e.obj)}[${this.exprToSource(e.idx)}]`
+      case 'arr':
+        return `[${e.items.map((it) => this.exprToSource(it)).join(', ')}]`
+      case 'call': {
+        const callee = e.callee as IdentExpr | MemberExpr
+        let cs: string
+        if (callee.k === 'ident') cs = callee.name
+        else if (callee.k === 'member') cs = `${this.exprToSource(callee.obj)}.${callee.name}`
+        else cs = this.exprToSource(callee)
+        const args = e.args
+          .map((a) => (a.name ? `${a.name}=${this.exprToSource(a.expr)}` : this.exprToSource(a.expr)))
+          .join(', ')
+        return `${cs}(${args})`
+      }
+      default:
+        return 'na'
+    }
+  }
+
+  private tfDurationMs(tf: string): number {
+    return TF_MS[tf] ?? TF_MS[String(tf).replace('D', 'd')] ?? 3_600_000
+  }
+
+  /** Aggregate chart bars into a higher timeframe */
+  private resampleBars(bars: Bar[], tf: string): Bar[] {
+    const dur = this.tfDurationMs(tf)
+    const out: Bar[] = []
+    let cur: Bar | null = null
+    let curStart = -1
+    for (const b of bars) {
+      const start = Math.floor((b.time * 1000) / dur) * dur
+      if (cur && start === curStart) {
+        cur.high = Math.max(cur.high, b.high)
+        cur.low = Math.min(cur.low, b.low)
+        cur.close = b.close
+        cur.volume += b.volume
+      } else {
+        if (cur) out.push(cur)
+        curStart = start
+        cur = { time: start / 1000, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }
+      }
+    }
+    if (cur) out.push(cur)
+    return out
+  }
+
+  /**
+   * request.security(symbol, timeframe, expression)
+   * Supported: same symbol, timeframe >= chart timeframe. Each chart bar receives
+   * the value of the last CONFIRMED higher-timeframe bar (barmerge.lookahead_off).
+   */
+  private evalRequestSecurity(name: string, expr: CallExpr, scope: Scope): PineValue {
+    if (name !== 'security' && name !== 'security_lower_tf') {
+      throw new PineRuntimeError(`request.${name} is not supported`, this.lineOf(expr))
+    }
+    if (name === 'security_lower_tf') return null
+    return this.memoized(expr.id, () => {
+      const state = this.getState(expr.id)
+      if (state.data && (state.data as { aligned?: PineValue[] }).aligned) {
+        const aligned = (state.data as { aligned: PineValue[] }).aligned
+        return aligned[this.i] ?? null
+      }
+      // evaluate only the symbol/timeframe args — never the expression (it runs in the sub-runtime)
+      const symbolArg = expr.args[0] ? this.evalExpr(expr.args[0].expr, scope) : null
+      const tfArg = expr.args[1] ? this.evalExpr(expr.args[1].expr, scope) : null
+      const exprArg = expr.args[2]?.expr
+      if (!exprArg) return null
+      const symStr = typeof symbolArg === 'string' ? symbolArg : this.symbol
+      if (symStr !== this.symbol && symStr !== 'syminfo.tickerid') {
+        // cross-symbol data is not available offline — documented limitation
+        return null
+      }
+      const tf = typeof tfArg === 'string' ? tfArg : this.timeFrame
+      const chartDur = this.tfDurationMs(this.timeFrame)
+      const secDur = this.tfDurationMs(tf)
+      if (secDur < chartDur) {
+        // lower timeframe not supported in offline mode
+        return null
+      }
+      const srcBars = secDur === chartDur ? this.bars : this.resampleBars(this.bars, tf)
+      // run the expression inside a fresh sub-runtime on the (possibly resampled) series
+      const subCode = `//@version=5\nindicator("security")\n_sec = ${this.exprToSource(exprArg)}`
+      let subSeries: PineValue[] = []
+      try {
+        const subProgram = parse(subCode)
+        const subRt = new PineRuntime()
+        subRt.loadBars(srcBars)
+        subRt.run(subProgram, { symbol: this.symbol, timeFrame: tf, paramOverrides: this.paramOverrides })
+        subSeries = subRt.getGlobalVarSeries('_sec')
+      } catch (e) {
+        throw new PineRuntimeError(
+          `request.security: ${(e as Error).message} — the expression must be self-contained`,
+          this.lineOf(expr)
+        )
+      }
+      // align: chart bar i receives the last confirmed HTF bar value
+      const aligned: PineValue[] = new Array(this.n).fill(null)
+      let j = 0
+      for (let i = 0; i < this.n; i++) {
+        const closeAt = (this.bars[i].time + Math.round(chartDur / 1000))
+        while (j < srcBars.length && srcBars[j].time + Math.round(secDur / 1000) <= closeAt) {
+          j++
+        }
+        const use = j - 1
+        if (use >= 0) aligned[i] = subSeries[use] ?? null
+      }
+      state.data = { aligned }
+      return aligned[this.i] ?? null
+    })
+  }
+
+  /** read the per-bar history of a global variable (used by request.security + debug) */
+  getGlobalVarSeries(name: string): PineValue[] {
+    const cell = this.globalScope?.vars.get(name)
+    if (!cell) return []
+    return cell.history.map((v) => (v === undefined ? null : v))
+  }
+
+  /** export global numeric variables for the debug panel */
+  getGlobalVars(): DebugVar[] {
+    const out: DebugVar[] = []
+    if (!this.globalScope) return out
+    const start = Math.max(0, this.n - 400)
+    for (const [name, cell] of this.globalScope.vars) {
+      const series: (number | null)[] = []
+      let last: PineValue = null
+      for (let i = start; i < this.n; i++) {
+        const v = cell.history[i]
+        if (v !== undefined) last = v
+        series.push(typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : null)
+      }
+      out.push({ name, isVar: cell.isVar, last, series })
+    }
+    return out
   }
 
   private callUserFunction(fn: FuncRef, expr: CallExpr, scope: Scope): PineValue {
@@ -1316,6 +1618,8 @@ export function runPineScript(
     symbol?: string
     timeFrame?: string
     paramOverrides?: Record<number, number | boolean | string>
+    backtest?: Partial<BacktestSettings>
+    debug?: boolean
   } = {}
 ): RunResult {
   const t0 = Date.now()
@@ -1342,6 +1646,7 @@ export function runPineScript(
       symbol: options.symbol ?? 'BTCUSDT',
       timeFrame: options.timeFrame ?? '1h',
       paramOverrides: options.paramOverrides ?? {},
+      backtest: options.backtest,
     })
     result.ok = true
     result.meta = rt.meta
@@ -1356,6 +1661,9 @@ export function runPineScript(
     result.firedAlerts = rt.firedAlerts
     if (rt.meta.kind === 'strategy') {
       result.strategy = rt.buildStrategyReport()
+    }
+    if (options.debug) {
+      result.debugVars = rt.getGlobalVars()
     }
   } catch (e) {
     if (e instanceof PineSyntaxError || e instanceof PineRuntimeError) {

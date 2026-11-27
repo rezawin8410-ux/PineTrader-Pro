@@ -29,6 +29,13 @@ export async function POST(req: NextRequest) {
       conditionTitle: body.conditionTitle || null,
       message: body.message || null,
       // ma_cross params embedded in message as JSON string
+      // compound conditions
+      logic: body.logic === 'all' ? 'all' : 'any',
+      priceCond: body.priceCond === 'above' || body.priceCond === 'below' ? body.priceCond : null,
+      priceValue: typeof body.priceValue === 'number' ? body.priceValue : null,
+      // delivery channels
+      notifyTelegram: Boolean(body.notifyTelegram),
+      notifyWebhook: Boolean(body.notifyWebhook),
       enabled: true,
     },
     include: { events: true },

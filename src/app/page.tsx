@@ -7,6 +7,7 @@ import { t } from '@/lib/i18n'
 import { ChartPanel } from '@/components/chart/ChartPanel'
 import { PineStudio } from '@/components/panels/PineStudio'
 import { VisualBuilder } from '@/components/panels/VisualBuilder'
+import { ScreenerPanel } from '@/components/panels/ScreenerPanel'
 import { AlertsPanel } from '@/components/panels/AlertsPanel'
 import { Watchlist } from '@/components/panels/Watchlist'
 import { SettingsPanel } from '@/components/panels/SettingsPanel'
@@ -18,6 +19,7 @@ import {
   Bell,
   ListChecks,
   Settings,
+  Radar,
   CandlestickChart as ChartIcon,
 } from 'lucide-react'
 
@@ -25,6 +27,7 @@ const TABS: { id: Tab; icon: React.ReactNode }[] = [
   { id: 'chart', icon: <CandlestickChart className="h-[18px] w-[18px]" /> },
   { id: 'studio', icon: <Code2 className="h-[18px] w-[18px]" /> },
   { id: 'builder', icon: <Wand2 className="h-[18px] w-[18px]" /> },
+  { id: 'screener', icon: <Radar className="h-[18px] w-[18px]" /> },
   { id: 'watchlist', icon: <ListChecks className="h-[18px] w-[18px]" /> },
   { id: 'alerts', icon: <Bell className="h-[18px] w-[18px]" /> },
   { id: 'settings', icon: <Settings className="h-[18px] w-[18px]" /> },
@@ -52,6 +55,7 @@ export default function Home() {
     chart: t('chart', lang),
     studio: t('studio', lang),
     builder: t('builder', lang),
+    screener: t('screener', lang),
     alerts: t('alerts', lang),
     watchlist: t('watchlist', lang),
     settings: t('settings', lang),
@@ -106,6 +110,11 @@ export default function Home() {
             <VisualBuilder />
           </div>
         )}
+        {tab === 'screener' && (
+          <div className="h-full">
+            <ScreenerPanel />
+          </div>
+        )}
         {tab === 'watchlist' && (
           <div className="h-full">
             <Watchlist />
@@ -124,20 +133,20 @@ export default function Home() {
       </main>
 
       {/* bottom nav (mobile) */}
-      <nav className="safe-bottom flex h-14 shrink-0 items-stretch border-t border-border bg-card md:hidden">
+      <nav className="safe-bottom flex h-14 shrink-0 items-stretch overflow-x-auto border-t border-border bg-card md:hidden">
         {TABS.map((tb) => (
           <button
             key={tb.id}
             onClick={() => setTab(tb.id)}
             className={cn(
-              'flex flex-1 flex-col items-center justify-center gap-0.5 transition-colors',
+              'flex min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 transition-colors',
               tab === tb.id ? 'text-primary' : 'text-muted-foreground'
             )}
           >
             {tb.icon}
-            <span className="text-[9px] font-medium">{labels[tb.id]}</span>
+            <span className="max-w-[52px] truncate px-0.5 text-[8px] font-medium leading-none">{labels[tb.id]}</span>
             <span
-              className={cn('h-0.5 w-6 rounded-full transition-colors', tab === tb.id ? 'bg-primary' : 'bg-transparent')}
+              className={cn('h-0.5 w-4 rounded-full transition-colors', tab === tb.id ? 'bg-primary' : 'bg-transparent')}
             />
           </button>
         ))}

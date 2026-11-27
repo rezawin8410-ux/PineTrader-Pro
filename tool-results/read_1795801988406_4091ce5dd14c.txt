@@ -1,0 +1,1386 @@
+     1→// Pine Script engine — Runtime
+     2→// Bar-by-bar execution model matching Pine Script semantics:
+     3→// each statement executes once per bar; variables keep per-bar history;
+     4→// ta.* calls maintain incremental state keyed by AST node.
+     5→
+     6→import {
+     7→  Program,
+     8→  Expr,
+     9→  Stmt,
+    10→  IdentExpr,
+    11→  CallExpr,
+    12→  MemberExpr,
+    13→  IndexExpr,
+    14→  BinExpr,
+    15→  UnExpr,
+    16→  TernExpr,
+    17→  IfExpr,
+    18→  IfStmt,
+    19→  DeclStmt,
+    20→  ReassignStmt,
+    21→  TupleDeclStmt,
+    22→  ExprStmt,
+    23→  ForStmt,
+    24→  FuncDefStmt,
+    25→  parse,
+    26→} from './parser'
+    27→import { PineSyntaxError } from './lexer'
+    28→import {
+    29→  Bar,
+    30→  PineValue,
+    31→  PineColor,
+    32→  PineRuntimeError,
+    33→  RunResult,
+    34→  PlotOut,
+    35→  ShapeOut,
+    36→  HLineOut,
+    37→  InputDesc,
+    38→  ScriptMeta,
+    39→  StrategyReport,
+    40→  TradeRecord,
+    41→  SourceRef,
+    42→  PlotHandle,
+    43→  FuncRef,
+    44→  hexToColor,
+    45→  colorToCss,
+    46→  isColor,
+    47→  toColor,
+    48→  BuiltinCtx,
+    49→  BuiltinFn,
+    50→  BuiltinArg,
+    51→  NodeState,
+    52→} from './types'
+    53→import { NS_TA, NS_MATH, NS_STR, NS_COLOR, NS_INPUT, TOPLEVEL } from './builtins'
+    54→
+    55→// ---------- constants ----------
+    56→
+    57→const COLOR_CONSTS: Record<string, string> = {
+    58→  aqua: '#00BCD4',
+    59→  black: '#363A45',
+    60→  blue: '#2962FF',
+    61→  fuchsia: '#E040FB',
+    62→  gray: '#787B86',
+    63→  green: '#4CAF50',
+    64→  lime: '#00E676',
+    65→  maroon: '#880E4F',
+    66→  navy: '#311B92',
+    67→  olive: '#808080',
+    68→  orange: '#FF9800',
+    69→  purple: '#9C27B0',
+    70→  red: '#F23645',
+    71→  silver: '#B2B5BE',
+    72→  teal: '#00897B',
+    73→  white: '#FFFFFF',
+    74→  yellow: '#FFEB3B',
+    75→}
+    76→
+    77→const NAME_CONSTS: Record<string, PineValue> = {
+    78→  'strategy.long': 'long',
+    79→  'strategy.short': 'short',
+    80→  'display.all': 'all',
+    81→  'display.none': 'none',
+    82→  'display.pane': 'pane',
+    83→  'display.price_scale': 'all',
+    84→  'display.status_line': 'all',
+    85→  'display.data_window': 'all',
+    86→  'format.price': 'price',
+    87→  'format.volume': 'volume',
+    88→  'format.inherit': 'inherit',
+    89→  'hline.style_solid': 'solid',
+    90→  'hline.style_dashed': 'dashed',
+    91→  'hline.style_dotted': 'dotted',
+    92→  'text.align_center': 'center',
+    93→  'text.align_left': 'left',
+    94→  'text.align_right': 'right',
+    95→  'math.pi': Math.PI,
+    96→  'math.e': Math.E,
+    97→  'math.phi': 1.618033988749895,
+    98→  'math.rphi': 0.618033988749895,
+    99→  'math.inf': Infinity,
+   100→  'math.nan': null,
+   101→  'na': null,
+   102→}
+   103→
+   104→// shape/location/size/style constants become strings prefixed for identification
+   105→const PREFIXED_NS: Record<string, string> = {
+   106→  shape: 'shape',
+   107→  location: 'location',
+   108→  size: 'size',
+   109→  plot: 'style',
+   110→  position: 'position',
+   111→  scale: 'scale',
+   112→  extend: 'extend',
+   113→  barmerge: 'barmerge',
+   114→  adjust: 'adjust',
+   115→  currency: 'currency',
+   116→  session: 'session',
+   117→  backadjustment: 'backadjustment',
+   118→  settlement: 'settlement',
+   119→  order: 'order',
+   120→  xloc: 'xloc',
+   121→  yloc: 'yloc',
+   122→  label: 'label',
+   123→  line: 'line',
+   124→  box: 'box',
+   125→  table: 'table',
+   126→  alert: 'alert',
+   127→  format: 'format',
+   128→  hline: 'hline',
+   129→  text: 'text',
+   130→  display: 'display',
+   131→}
+   132→
+   133→const SOURCE_SERIES: Record<string, keyof Bar | 'hl2' | 'hlc3' | 'ohlc4'> = {
+   134→  open: 'open',
+   135→  high: 'high',
+   136→  low: 'low',
+   137→  close: 'close',
+   138→  volume: 'volume',
+   139→  hl2: 'hl2',
+   140→  hlc3: 'hlc3',
+   141→  ohlc4: 'ohlc4',
+   142→}
+   143→
+   144→// ---------- scopes ----------
+   145→
+   146→interface VarCell {
+   147→  name: string
+   148→  isVar: boolean
+   149→  initDone: boolean
+   150→  history: PineValue[]
+   151→}
+   152→
+   153→interface Scope {
+   154→  vars: Map<string, VarCell>
+   155→  parent: Scope | null
+   156→}
+   157→
+   158→interface FuncSiteState {
+   159→  locals: Map<string, VarCell>
+   160→}
+   161→
+   162→interface RuntimeOptions {
+   163→  symbol: string
+   164→  timeFrame: string
+   165→  paramOverrides: Record<number, number | boolean | string>
+   166→}
+   167→
+   168→interface StrategyRuntime {
+   169→  position: {
+   170→    side: 'long' | 'short'
+   171→    entryPrice: number
+   172→    qty: number
+   173→    entryIndex: number
+   174→    entryTime: number
+   175→    entryId: string
+   176→  } | null
+   177→  cash: number
+   178→  equity: number
+   179→  equityCurve: number[]
+   180→  trades: TradeRecord[]
+   181→  pendingEntry: { id: string; side: 'long' | 'short'; qty: number | null } | null
+   182→  pendingClose: boolean
+   183→  brackets: { stop?: number | null; limit?: number | null; fromId?: string } | null
+   184→  commissionPct: number
+   185→  initialCapital: number
+   186→}
+   187→
+   188→// ---------- Runtime ----------
+   189→
+   190→export class PineRuntime {
+   191→  bars: Bar[] = []
+   192→  i = 0
+   193→  n = 0
+   194→  symbol = 'BTCUSDT'
+   195→  timeFrame = '1h'
+   196→
+   197→  get bar(): Bar {
+   198→    return this.bars[this.i]
+   199→  }
+   200→
+   201→  meta: ScriptMeta = {
+   202→    kind: 'indicator',
+   203→    title: 'Untitled',
+   204→    shortTitle: 'Untitled',
+   205→    overlay: false,
+   206→    initialCapital: 10000,
+   207→    commissionPct: 0.05,
+   208→    pyramiding: 0,
+   209→  }
+   210→  inputs: InputDesc[] = []
+   211→  plots: PlotOut[] = []
+   212→  shapes: ShapeOut[] = []
+   213→  hlines: HLineOut[] = []
+   214→  bgcolors: (string | null)[] = []
+   215→  barcolors: (string | null)[] = []
+   216→  fills: RunResult['fills'] = []
+   217→  alertConditions: RunResult['alertConditions'] = []
+   218→  firedAlerts: { message: string; index: number }[] = []
+   219→  isLastBar = false
+   220→  paramOverrides: Record<number, number | boolean | string> = {}
+   221→
+   222→  private program: Program | null = null
+   223→  private globalScope: Scope | null = null
+   224→  private funcSites = new Map<number, FuncSiteState>()
+   225→  private memo = new Map<number, { bar: number; value: PineValue }>()
+   226→  private nodeStates = new Map<number, NodeState>()
+   227→  private exprDepth = 0
+   228→  private loopDepth = 0
+   229→  private lastExprValue: PineValue = null
+   230→  private strategy: StrategyRuntime | null = null
+   231→  private funcs = new Map<string, FuncRef>()
+   232→  private callStackDepth = 0
+   233→
+   234→  loadBars(bars: Bar[]) {
+   235→    this.bars = bars
+   236→    this.n = bars.length
+   237→  }
+   238→
+   239→  reset() {
+   240→    this.globalScope = { vars: new Map(), parent: null }
+   241→    this.funcSites = new Map()
+   242→    this.memo = new Map()
+   243→    this.nodeStates = new Map()
+   244→    this.inputs = []
+   245→    this.plots = []
+   246→    this.shapes = []
+   247→    this.hlines = []
+   248→    this.bgcolors = new Array(this.n).fill(null)
+   249→    this.barcolors = new Array(this.n).fill(null)
+   250→    this.fills = []
+   251→    this.alertConditions = []
+   252→    this.firedAlerts = []
+   253→    this.lastExprValue = null
+   254→    this.loopDepth = 0
+   255→    this.callStackDepth = 0
+   256→    this.meta = {
+   257→      kind: 'indicator',
+   258→      title: 'Untitled',
+   259→      shortTitle: 'Untitled',
+   260→      overlay: false,
+   261→      initialCapital: 10000,
+   262→      commissionPct: 0.05,
+   263→      pyramiding: 0,
+   264→    }
+   265→    this.strategy = {
+   266→      position: null,
+   267→      cash: 10000,
+   268→      equity: 10000,
+   269→      equityCurve: [],
+   270→      trades: [],
+   271→      pendingEntry: null,
+   272→      pendingClose: false,
+   273→      brackets: null,
+   274→      commissionPct: 0.05,
+   275→      initialCapital: 10000,
+   276→    }
+   277→    this.funcs = new Map()
+   278→  }
+   279→
+   280→  // ---------- node states ----------
+   281→
+   282→  private getState(nodeId: number): NodeState {
+   283→    let s = this.nodeStates.get(nodeId)
+   284→    if (!s) {
+   285→      s = { barId: -1, value: null, data: null }
+   286→      this.nodeStates.set(nodeId, s)
+   287→    }
+   288→    return s
+   289→  }
+   290→
+   291→  private memoized(nodeId: number, compute: () => PineValue): PineValue {
+   292→    if (this.loopDepth > 0) return compute()
+   293→    const state = this.getState(nodeId)
+   294→    if (state.barId === this.i) return state.value
+   295→    const v = compute()
+   296→    state.barId = this.i
+   297→    state.value = v
+   298→    return v
+   299→  }
+   300→
+   301→  // ---------- main run ----------
+   302→
+   303→  run(program: Program, opts: RuntimeOptions): void {
+   304→    this.program = program
+   305→    this.symbol = opts.symbol
+   306→    this.timeFrame = opts.timeFrame
+   307→    this.paramOverrides = opts.paramOverrides
+   308→    this.reset()
+   309→    if (this.n === 0) return
+   310→
+   311→    // collect function definitions (hoisted)
+   312→    for (const stmt of program.stmts) {
+   313→      if (stmt.k === 'funcdef') {
+   314→        this.funcs.set(stmt.name, { __func: stmt, name: stmt.name })
+   315→      }
+   316→    }
+   317→
+   318→    for (this.i = 0; this.i < this.n; this.i++) {
+   319→      this.isLastBar = this.i === this.n - 1
+   320→      this.beginBar()
+   321→      try {
+   322→        this.execBlock(program.stmts, this.globalScope!)
+   323→        this.processPendingOrders()
+   324→      } catch (e) {
+   325→        if (e instanceof PineRuntimeError || e instanceof PineSyntaxError) throw e
+   326→        const err = e as Error
+   327→        throw new PineRuntimeError(err.message || 'runtime error', this.lastLine)
+   328→      }
+   329→      this.endBar()
+   330→    }
+   331→    this.finalizeStrategy()
+   332→  }
+   333→
+   334→  private lastLine = 0
+   335→
+   336→  private lineOf(e: Expr): number {
+   337→    return (e as unknown as { line?: number }).line ?? this.lastLine
+   338→  }
+   339→
+   340→  private beginBar() {
+   341→    this.memo.clear()
+   342→    this.lastExprValue = null
+   343→    // carry var cells
+   344→    const scope = this.globalScope!
+   345→    const carry = (s: Scope) => {
+   346→      for (const cell of s.vars.values()) {
+   347→        if (cell.isVar) {
+   348→          const prev = this.i > 0 ? cell.history[this.i - 1] ?? null : null
+   349→          cell.history[this.i] = prev
+   350→        }
+   351→      }
+   352→    }
+   353→    carry(scope)
+   354→    // carry function-site local var cells (var inside user functions)
+   355→    for (const site of this.funcSites.values()) {
+   356→      for (const cell of site.locals.values()) {
+   357→        if (cell.isVar && cell.initDone) {
+   358→          const prev = this.i > 0 ? cell.history[this.i - 1] ?? null : null
+   359→          cell.history[this.i] = prev
+   360→        }
+   361→      }
+   362→    }
+   363→    // strategy bracket processing (exits set on earlier bars)
+   364→    this.processBrackets()
+   365→  }
+   366→
+   367→  private endBar() {
+   368→    // record equity for strategy
+   369→    if (this.strategy) {
+   370→      this.markEquity()
+   371→    }
+   372→  }
+   373→
+   374→  // ---------- strategy backtester ----------
+   375→
+   376→  private processBrackets() {
+   377→    const st = this.strategy
+   378→    if (!st || !st.position || !st.brackets) return
+   379→    const b = this.bars[this.i]
+   380→    const pos = st.position
+   381→    const br = st.brackets
+   382→    let exitPrice: number | null = null
+   383→    let reason = ''
+   384→    if (pos.side === 'long') {
+   385→      if (br.stop !== null && br.stop !== undefined && b.low <= br.stop) {
+   386→        exitPrice = b.open < br.stop ? b.open : br.stop
+   387→        reason = 'stop'
+   388→      } else if (br.limit !== null && br.limit !== undefined && b.high >= br.limit) {
+   389→        exitPrice = b.open > br.limit ? b.open : br.limit
+   390→        reason = 'limit'
+   391→      }
+   392→    } else {
+   393→      if (br.stop !== null && br.stop !== undefined && b.high >= br.stop) {
+   394→        exitPrice = b.open > br.stop ? b.open : br.stop
+   395→        reason = 'stop'
+   396→      } else if (br.limit !== null && br.limit !== undefined && b.low <= br.limit) {
+   397→        exitPrice = b.open < br.limit ? b.open : br.limit
+   398→        reason = 'limit'
+   399→      }
+   400→    }
+   401→    if (exitPrice !== null) {
+   402→      this.closePosition(exitPrice, this.i, reason)
+   403→    }
+   404→  }
+   405→
+   406→  private closePosition(price: number, index: number, reason: string) {
+   407→    const st = this.strategy!
+   408→    const pos = st.position
+   409→    if (!pos) return
+   410→    const gross =
+   411→      pos.side === 'long'
+   412→        ? (price - pos.entryPrice) * pos.qty
+   413→        : (pos.entryPrice - price) * pos.qty
+   414→    const commission = ((pos.entryPrice + price) * pos.qty * st.commissionPct) / 100
+   415→    const pnl = gross - commission
+   416→    st.cash += pnl
+   417→    st.equity = st.cash
+   418→    st.trades.push({
+   419→      side: pos.side,
+   420→      entryIndex: pos.entryIndex,
+   421→      entryTime: pos.entryTime,
+   422→      entryPrice: pos.entryPrice,
+   423→      exitIndex: index,
+   424→      exitTime: this.bars[index].time,
+   425→      exitPrice: price,
+   426→      qty: pos.qty,
+   427→      pnlQuote: pnl,
+   428→      pnlPct: ((price - pos.entryPrice) / pos.entryPrice) * 100 * (pos.side === 'long' ? 1 : -1),
+   429→      reason,
+   430→      barsHeld: index - pos.entryIndex,
+   431→    })
+   432→    st.position = null
+   433→    st.brackets = null
+   434→  }
+   435→
+   436→  private openPosition(side: 'long' | 'short', id: string) {
+   437→    const st = this.strategy!
+   438→    if (st.position) {
+   439→      if (st.position.side === side) return // pyramiding not supported beyond 1
+   440→      this.closePosition(this.bars[this.i].close, this.i, 'reverse')
+   441→    }
+   442→    const price = this.bars[this.i].close
+   443→    const equity = st.cash
+   444→    const qty = equity * 0.98 / price // ~100% of equity, 2% buffer
+   445→    st.position = {
+   446→      side,
+   447→      entryPrice: price,
+   448→      qty,
+   449→      entryIndex: this.i,
+   450→      entryTime: this.bars[this.i].time,
+   451→      entryId: id,
+   452→    }
+   453→    const commission = (price * qty * st.commissionPct) / 100
+   454→    st.cash -= commission
+   455→  }
+   456→
+   457→  private processPendingOrders() {
+   458→    const st = this.strategy!
+   459→    if (st.pendingClose && st.position) {
+   460→      this.closePosition(this.bars[this.i].close, this.i, 'close')
+   461→      st.pendingClose = false
+   462→    }
+   463→    if (st.pendingEntry) {
+   464→      this.openPosition(st.pendingEntry.side, st.pendingEntry.id)
+   465→      st.pendingEntry = null
+   466→    }
+   467→  }
+   468→
+   469→  private markEquity() {
+   470→    const st = this.strategy!
+   471→    let eq = st.cash
+   472→    if (st.position) {
+   473→      const mark =
+   474→        st.position.side === 'long'
+   475→          ? (this.bars[this.i].close - st.position.entryPrice) * st.position.qty
+   476→          : (st.position.entryPrice - this.bars[this.i].close) * st.position.qty
+   477→      eq += mark
+   478→    }
+   479→    st.equity = eq
+   480→    st.equityCurve[this.i] = eq
+   481→  }
+   482→
+   483→  private finalizeStrategy() {
+   484→    // keep open position for reporting; equity already marked-to-market at last bar
+   485→  }
+   486→
+   487→  buildStrategyReport(): StrategyReport | undefined {
+   488→    const st = this.strategy
+   489→    if (!st) return undefined
+   490→    const trades = st.trades
+   491→    const wins = trades.filter((t) => t.pnlQuote > 0).length
+   492→    const losses = trades.filter((t) => t.pnlQuote <= 0).length
+   493→    const grossWin = trades.filter((t) => t.pnlQuote > 0).reduce((a, t) => a + t.pnlQuote, 0)
+   494→    const grossLoss = Math.abs(trades.filter((t) => t.pnlQuote <= 0).reduce((a, t) => a + t.pnlQuote, 0))
+   495→    let peak = st.initialCapital
+   496→    let maxDD = 0
+   497→    for (const eq of st.equityCurve) {
+   498→      if (eq > peak) peak = eq
+   499→      const dd = ((peak - eq) / peak) * 100
+   500→      if (dd > maxDD) maxDD = dd
+   501→    }
+   502→    const finalEquity = st.equityCurve[this.n - 1] ?? st.initialCapital
+   503→    const openPos = this.strategy?.position
+   504→    return {
+   505→      initialCapital: st.initialCapital,
+   506→      finalEquity,
+   507→      netProfit: finalEquity - st.initialCapital,
+   508→      netProfitPct: ((finalEquity - st.initialCapital) / st.initialCapital) * 100,
+   509→      totalTrades: trades.length,
+   510→      wins,
+   511→      losses,
+   512→      winRate: trades.length ? (wins / trades.length) * 100 : 0,
+   513→      profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : 0,
+   514→      maxDrawdownPct: maxDD,
+   515→      avgTradePct: trades.length ? trades.reduce((a, t) => a + t.pnlPct, 0) / trades.length : 0,
+   516→      bestTradePct: trades.length ? Math.max(...trades.map((t) => t.pnlPct)) : 0,
+   517→      worstTradePct: trades.length ? Math.min(...trades.map((t) => t.pnlPct)) : 0,
+   518→      longTrades: trades.filter((t) => t.side === 'long').length,
+   519→      shortTrades: trades.filter((t) => t.side === 'short').length,
+   520→      equityCurve: st.equityCurve,
+   521→      trades: [...trades],
+   522→      openPosition: openPos
+   523→        ? {
+   524→            side: openPos.side,
+   525→            entryPrice: openPos.entryPrice,
+   526→            qty: openPos.qty,
+   527→            entryIndex: openPos.entryIndex,
+   528→            unrealizedPct:
+   529→              ((this.bars[this.n - 1].close - openPos.entryPrice) / openPos.entryPrice) * 100 *
+   530→              (openPos.side === 'long' ? 1 : -1),
+   531→          }
+   532→        : null,
+   533→    }
+   534→  }
+   535→
+   536→  // ---------- statement execution ----------
+   537→
+   538→  private execBlock(stmts: Stmt[], scope: Scope) {
+   539→    for (const stmt of stmts) {
+   540→      this.lastLine = stmt.line
+   541→      this.execStmt(stmt, scope)
+   542→    }
+   543→  }
+   544→
+   545→  private getCell(name: string, scope: Scope): VarCell | null {
+   546→    let s: Scope | null = scope
+   547→    while (s) {
+   548→      const c = s.vars.get(name)
+   549→      if (c) return c
+   550→      s = s.parent
+   551→    }
+   552→    return null
+   553→  }
+   554→
+   555→  private declareCell(name: string, isVar: boolean, scope: Scope): VarCell {
+   556→    const cell: VarCell = { name, isVar, initDone: false, history: [] }
+   557→    scope.vars.set(name, cell)
+   558→    return cell
+   559→  }
+   560→
+   561→  private execStmt(stmt: Stmt, scope: Scope) {
+   562→    switch (stmt.k) {
+   563→      case 'decl': {
+   564→        const s = stmt as DeclStmt
+   565→        let cell = this.getCell(s.name, scope)
+   566→        const isLocal = scope !== this.globalScope && !cell
+   567→        if (!cell) cell = this.declareCell(s.name, s.isVar, scope)
+   568→        if (isLocal) {
+   569→          // locals inside functions keep per-call-site history
+   570→          cell.isVar = s.isVar || isLocal
+   571→        }
+   572→        if (s.isVar) {
+   573→          if (!cell.initDone) {
+   574→            cell.history[this.i] = this.evalExpr(s.expr, scope)
+   575→            cell.initDone = true
+   576→          }
+   577→          // else carried at beginBar
+   578→        } else {
+   579→          if (cell.initDone && scope === this.globalScope && cell.history[this.i] !== undefined) {
+   580→            // re-declaration of plain var on same bar (e.g. loop) — overwrite
+   581→          }
+   582→          cell.history[this.i] = this.evalExpr(s.expr, scope)
+   583→        }
+   584→        break
+   585→      }
+   586→      case 'reassign': {
+   587→        const s = stmt as ReassignStmt
+   588→        const cell = this.getCell(s.name, scope)
+   589→        if (!cell) {
+   590→          throw new PineRuntimeError(`undeclared identifier '${s.name}'`, s.line)
+   591→        }
+   592→        cell.history[this.i] = this.evalExpr(s.expr, scope)
+   593→        break
+   594→      }
+   595→      case 'tupleDecl': {
+   596→        const s = stmt as TupleDeclStmt
+   597→        const v = this.evalExpr(s.expr, scope)
+   598→        if (Array.isArray(v)) {
+   599→          s.names.forEach((name, idx) => {
+   600→            let cell = this.getCell(name, scope)
+   601→            if (!cell) cell = this.declareCell(name, s.isVar, scope)
+   602→            cell.history[this.i] = v[idx] ?? null
+   603→          })
+   604→        } else {
+   605→          s.names.forEach((name) => {
+   606→            let cell = this.getCell(name, scope)
+   607→            if (!cell) cell = this.declareCell(name, s.isVar, scope)
+   608→            cell.history[this.i] = null
+   609→          })
+   610→        }
+   611→        break
+   612→      }
+   613→      case 'exprstmt': {
+   614→        const s = stmt as ExprStmt
+   615→        this.lastExprValue = this.evalExpr(s.expr, scope)
+   616→        break
+   617→      }
+   618→      case 'if': {
+   619→        this.execIf(stmt as IfStmt, scope)
+   620→        break
+   621→      }
+   622→      case 'for': {
+   623→        this.execFor(stmt as ForStmt, scope)
+   624→        break
+   625→      }
+   626→      case 'funcdef': {
+   627→        const s = stmt as FuncDefStmt
+   628→        this.funcs.set(s.name, { __func: s, name: s.name })
+   629→        break
+   630→      }
+   631→    }
+   632→  }
+   633→
+   634→  private execIf(stmt: IfStmt, scope: Scope) {
+   635→    for (const branch of stmt.branches) {
+   636→      if (branch.cond === null) {
+   637→        const blockScope: Scope = { vars: new Map(), parent: scope }
+   638→        this.execBlock(branch.body, blockScope)
+   639→        return
+   640→      }
+   641→      const cond = this.evalExpr(branch.cond, scope)
+   642→      if (cond === true) {
+   643→        const blockScope: Scope = { vars: new Map(), parent: scope }
+   644→        this.execBlock(branch.body, blockScope)
+   645→        return
+   646→      }
+   647→    }
+   648→  }
+   649→
+   650→  private execFor(stmt: ForStmt, scope: Scope) {
+   651→    const from = this.evalExpr(stmt.from, scope) as number
+   652→    const to = this.evalExpr(stmt.to, scope) as number
+   653→    const step = stmt.step ? (this.evalExpr(stmt.step, scope) as number) : from <= to ? 1 : -1
+   654→    if (from === null || to === null || step === null || step === 0) return
+   655→    let cell = this.getCell(stmt.loopVar, scope)
+   656→    if (!cell) cell = this.declareCell(stmt.loopVar, false, scope)
+   657→    this.loopDepth++
+   658→    try {
+   659→      if (step > 0) {
+   660→        for (let v = from; v <= to; v++) {
+   661→          cell.history[this.i] = v
+   662→          const blockScope: Scope = { vars: new Map(), parent: scope }
+   663→          this.execBlock(stmt.body, blockScope)
+   664→        }
+   665→      } else {
+   666→        for (let v = from; v >= to; v--) {
+   667→          cell.history[this.i] = v
+   668→          const blockScope: Scope = { vars: new Map(), parent: scope }
+   669→          this.execBlock(stmt.body, blockScope)
+   670→        }
+   671→      }
+   672→    } finally {
+   673→      this.loopDepth--
+   674→    }
+   675→  }
+   676→
+   677→  // ---------- expression evaluation ----------
+   678→
+   679→  evalExpr(expr: Expr, scope: Scope): PineValue {
+   680→    if ((expr as unknown as { k?: string }).k === 'ifexpr') {
+   681→      return this.evalIfExpr(expr as unknown as IfExpr, scope)
+   682→    }
+   683→    switch (expr.k) {
+   684→      case 'num':
+   685→        return expr.v
+   686→      case 'str':
+   687→        return expr.v
+   688→      case 'color':
+   689→        return hexToColor(expr.v)
+   690→      case 'bool':
+   691→        return expr.v
+   692→      case 'na':
+   693→        return null
+   694→      case 'ident':
+   695→        return this.readIdent(expr, scope)
+   696→      case 'member':
+   697→        return this.readMember(expr, scope)
+   698→      case 'bin':
+   699→        return this.evalBin(expr, scope)
+   700→      case 'un':
+   701→        return this.evalUn(expr, scope)
+   702→      case 'tern':
+   703→        return this.evalTern(expr, scope)
+   704→      case 'index':
+   705→        return this.evalIndex(expr, scope)
+   706→      case 'call':
+   707→        return this.evalCall(expr, scope)
+   708→      default:
+   709→        throw new PineRuntimeError('unknown expression kind', this.lastLine)
+   710→    }
+   711→  }
+   712→
+   713→  private evalIfExpr(expr: IfExpr, scope: Scope): PineValue {
+   714→    return this.memoized(expr.id, () => {
+   715→      const saved = this.lastExprValue
+   716→      this.execIf(expr.stmt, scope)
+   717→      const v = this.lastExprValue
+   718→      this.lastExprValue = saved
+   719→      return v
+   720→    })
+   721→  }
+   722→
+   723→  private readIdent(expr: IdentExpr, scope: Scope): PineValue {
+   724→    const cell = this.getCell(expr.name, scope)
+   725→    if (cell) {
+   726→      const cur = cell.history[this.i]
+   727→      if (cur !== undefined) return cur
+   728→      if (this.i > 0) return cell.history[this.i - 1] ?? null
+   729→      return null
+   730→    }
+   731→    // function reference
+   732→    const fn = this.funcs.get(expr.name)
+   733→    if (fn) return fn
+   734→    // builtin series
+   735→    if (SOURCE_SERIES[expr.name]) {
+   736→      return this.barSource(expr.name)
+   737→    }
+   738→    if (expr.name === 'bar_index') return this.i
+   739→    if (expr.name === 'last_bar_index') return this.n - 1
+   740→    if (expr.name === 'na') return null
+   741→    if (expr.name === 'time') return this.bars[this.i].time
+   742→    if (expr.name === 'time_close') return this.bars[this.i].time
+   743→    if (expr.name === 'year') return new Date(this.bars[this.i].time * 1000).getUTCFullYear()
+   744→    if (expr.name === 'month') return new Date(this.bars[this.i].time * 1000).getUTCMonth() + 1
+   745→    if (expr.name === 'dayofmonth') return new Date(this.bars[this.i].time * 1000).getUTCDate()
+   746→    if (expr.name === 'dayofweek') return new Date(this.bars[this.i].time * 1000).getUTCDay() + 1
+   747→    if (expr.name === 'hour') return new Date(this.bars[this.i].time * 1000).getUTCHours()
+   748→    if (expr.name === 'minute') return new Date(this.bars[this.i].time * 1000).getUTCMinutes()
+   749→    if (expr.name === 'tr') return this.i === 0 ? this.bars[0].high - this.bars[0].low : this.trVal()
+   750→    // barstate
+   751→    if (expr.name === 'barstate') return 'barstate'
+   752→    if (expr.name === 'syminfo') return 'syminfo'
+   753→    if (COLOR_CONSTS[expr.name]) return hexToColor(COLOR_CONSTS[expr.name])
+   754→    if (NAME_CONSTS[expr.name] !== undefined) return NAME_CONSTS[expr.name]
+   755→    // prefixed namespaces used as bare ident (e.g. location used with member below)
+   756→    if (PREFIXED_NS[expr.name]) return PREFIXED_NS[expr.name]
+   757→    throw new PineRuntimeError(`undeclared identifier '${expr.name}'`, this.lineOf(expr))
+   758→  }
+   759→
+   760→  private trVal(): number {
+   761→    const b = this.bars[this.i]
+   762→    const pc = this.bars[this.i - 1].close
+   763→    return Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc))
+   764→  }
+   765→
+   766→  private barSource(name: string): number | null {
+   767→    const b = this.bars[this.i]
+   768→    if (!b) return null
+   769→    switch (name) {
+   770→      case 'open':
+   771→        return b.open
+   772→      case 'high':
+   773→        return b.high
+   774→      case 'low':
+   775→        return b.low
+   776→      case 'close':
+   777→        return b.close
+   778→      case 'volume':
+   779→        return b.volume
+   780→      case 'hl2':
+   781→        return (b.high + b.low) / 2
+   782→      case 'hlc3':
+   783→        return (b.high + b.low + b.close) / 3
+   784→      case 'ohlc4':
+   785→        return (b.open + b.high + b.low + b.close) / 4
+   786→    }
+   787→    return null
+   788→  }
+   789→
+   790→  private sourceArray(name: string): (number | null)[] {
+   791→    return this.bars.map((b) => {
+   792→      switch (name) {
+   793→        case 'open':
+   794→          return b.open
+   795→        case 'high':
+   796→          return b.high
+   797→        case 'low':
+   798→          return b.low
+   799→        case 'close':
+   800→          return b.close
+   801→        case 'volume':
+   802→          return b.volume
+   803→        case 'hl2':
+   804→          return (b.high + b.low) / 2
+   805→        case 'hlc3':
+   806→          return (b.high + b.low + b.close) / 3
+   807→        case 'ohlc4':
+   808→          return (b.open + b.high + b.low + b.close) / 4
+   809→      }
+   810→      return null
+   811→    })
+   812→  }
+   813→
+   814→  private readMember(expr: MemberExpr, scope: Scope): PineValue {
+   815→    // namespace constants & zero-arg builtins: ta.vwap, ta.tr, color.r ...
+   816→    if (expr.obj.k === 'ident') {
+   817→      const ns = (expr.obj as IdentExpr).name
+   818→      if (ns === 'ta') {
+   819→        const fn = NS_TA[expr.name]
+   820→        if (fn) {
+   821→          return this.callBuiltin(fn, { k: 'call', callee: expr, args: [], id: expr.id }, scope)
+   822→        }
+   823→      }
+   824→      if (ns === 'color' && COLOR_CONSTS[expr.name]) {
+   825→        return hexToColor(COLOR_CONSTS[expr.name])
+   826→      }
+   827→      if (ns === 'color' && ['r', 'g', 'b', 't'].includes(expr.name)) {
+   828→        return expr.name // function access handled in call
+   829→      }
+   830→      if (ns === 'barstate') {
+   831→        switch (expr.name) {
+   832→          case 'islast':
+   833→            return this.i === this.n - 1
+   834→          case 'isfirst':
+   835→            return this.i === 0
+   836→          case 'isnew':
+   837→            return this.i === 0
+   838→          case 'isconfirmed':
+   839→            return true
+   840→          case 'isrealtime':
+   841→            return false
+   842→          case 'ishistory':
+   843→            return true
+   844→        }
+   845→      }
+   846→      if (ns === 'syminfo') {
+   847→        if (expr.name === 'ticker' || expr.name === 'tickerid' || expr.name === 'prefix')
+   848→          return this.symbol
+   849→        if (expr.name === 'currency') return 'USD'
+   850→        if (expr.name === 'type') return 'crypto'
+   851→        if (expr.name === 'mintick') return 0.01
+   852→      }
+   853→      if (ns === 'strategy') {
+   854→        const st = this.strategy
+   855→        if (!st) return null
+   856→        if (expr.name === 'position_avg_price') return st.position?.entryPrice ?? null
+   857→        if (expr.name === 'position_size') return st.position ? (st.position.side === 'long' ? st.position.qty : -st.position.qty) : 0
+   858→        if (expr.name === 'equity') return st.equity ?? 0
+   859→        if (expr.name === 'netprofit') return (st.equity ?? st.initialCapital) - st.initialCapital
+   860→        if (expr.name === 'opentrades') return st.position ? 1 : 0
+   861→        if (expr.name === 'closedtrades') return st.trades.length ?? 0
+   862→      }
+   863→      if (PREFIXED_NS[ns]) {
+   864→        // constants like plot.style_line, shape.triangleup, location.abovebar, size.small
+   865→        return `${ns}.${expr.name}`
+   866→      }
+   867→      if (NAME_CONSTS[`${ns}.${expr.name}`] !== undefined) {
+   868→        return NAME_CONSTS[`${ns}.${expr.name}`]
+   869→      }
+   870→      // input.source default values e.g. close passed by ident
+   871→    }
+   872→    // generic member access on objects (rare in our subset)
+   873→    const obj = this.evalExpr(expr.obj, scope)
+   874→    if (obj !== null && typeof obj === 'object' && !Array.isArray(obj)) {
+   875→      const rec = obj as unknown as Record<string, PineValue>
+   876→      if (expr.name in rec) return rec[expr.name]
+   877→    }
+   878→    throw new PineRuntimeError(`unknown member '${expr.name}'`, this.lineOf(expr))
+   879→  }
+   880→
+   881→  private evalBin(expr: BinExpr, scope: Scope): PineValue {
+   882→    return this.memoized(expr.id, () => {
+   883→      const op = expr.op
+   884→      if (op === 'and') {
+   885→        const l = this.evalExpr(expr.l, scope)
+   886→        if (l !== true) return false
+   887→        return this.evalExpr(expr.r, scope) === true
+   888→      }
+   889→      if (op === 'or') {
+   890→        const l = this.evalExpr(expr.l, scope)
+   891→        if (l === true) return true
+   892→        return this.evalExpr(expr.r, scope) === true
+   893→      }
+   894→      const l = this.evalExpr(expr.l, scope)
+   895→      const r = this.evalExpr(expr.r, scope)
+   896→      switch (op) {
+   897→        case '==': {
+   898→          if (l === null || r === null) return false
+   899→          return looseEq(l, r)
+   900→        }
+   901→        case '!=': {
+   902→          if (l === null || r === null) return true
+   903→          return !looseEq(l, r)
+   904→        }
+   905→        case '<':
+   906→        case '<=':
+   907→        case '>':
+   908→        case '>=': {
+   909→          const ln = typeof l === 'number' ? l : typeof l === 'boolean' ? (l ? 1 : 0) : null
+   910→          const rn = typeof r === 'number' ? r : typeof r === 'boolean' ? (r ? 1 : 0) : null
+   911→          if (ln === null || rn === null) return false
+   912→          if (op === '<') return ln < rn
+   913→          if (op === '<=') return ln <= rn
+   914→          if (op === '>') return ln > rn
+   915→          return ln >= rn
+   916→        }
+   917→        case '+': {
+   918→          if (typeof l === 'string' || typeof r === 'string') {
+   919→            if (l === null || r === null) return null
+   920→            return stringify(l) + stringify(r)
+   921→          }
+   922→          const ln = numOr(l)
+   923→          const rn = numOr(r)
+   924→          if (ln === null || rn === null) return null
+   925→          return ln + rn
+   926→        }
+   927→        case '-': {
+   928→          const ln = numOr(l)
+   929→          const rn = numOr(r)
+   930→          if (ln === null || rn === null) return null
+   931→          return ln - rn
+   932→        }
+   933→        case '*': {
+   934→          const ln = numOr(l)
+   935→          const rn = numOr(r)
+   936→          if (ln === null || rn === null) return null
+   937→          return ln * rn
+   938→        }
+   939→        case '/': {
+   940→          const ln = numOr(l)
+   941→          const rn = numOr(r)
+   942→          if (ln === null || rn === null || rn === 0) return null
+   943→          return ln / rn
+   944→        }
+   945→        case '%': {
+   946→          const ln = numOr(l)
+   947→          const rn = numOr(r)
+   948→          if (ln === null || rn === null || rn === 0) return null
+   949→          return ln % rn
+   950→        }
+   951→      }
+   952→      throw new PineRuntimeError(`unknown operator '${op}'`, this.lineOf(expr))
+   953→    })
+   954→  }
+   955→
+   956→  private evalUn(expr: UnExpr, scope: Scope): PineValue {
+   957→    return this.memoized(expr.id, () => {
+   958→      const v = this.evalExpr(expr.e, scope)
+   959→      if (expr.op === 'not') return v !== true
+   960→      const n = numOr(v)
+   961→      return n === null ? null : -n
+   962→    })
+   963→  }
+   964→
+   965→  private evalTern(expr: TernExpr, scope: Scope): PineValue {
+   966→    return this.memoized(expr.id, () => {
+   967→      const c = this.evalExpr(expr.c, scope)
+   968→      return c === true ? this.evalExpr(expr.a, scope) : this.evalExpr(expr.b, scope)
+   969→    })
+   970→  }
+   971→
+   972→  private evalIndex(expr: IndexExpr, scope: Scope): PineValue {
+   973→    return this.memoized(expr.id, () => {
+   974→      const idxVal = this.evalExpr(expr.idx, scope)
+   975→      const idx = typeof idxVal === 'number' ? Math.round(idxVal) : null
+   976→      if (idx === null || idx < 0) return null
+   977→
+   978→      // history of a variable
+   979→      if (expr.obj.k === 'ident') {
+   980→        const name = (expr.obj as IdentExpr).name
+   981→        const cell = this.getCell(name, scope)
+   982→        if (cell) {
+   983→          const v = cell.history[this.i - idx]
+   984→          return v === undefined ? null : v
+   985→        }
+   986→        if (SOURCE_SERIES[name]) {
+   987→          const j = this.i - idx
+   988→          if (j < 0) return null
+   989→          const b = this.bars[j]
+   990→          if (!b) return null
+   991→          return this.sourceAt(b, name)
+   992→        }
+   993→        if (name === 'bar_index') return this.i - idx
+   994→        if (name === 'time') {
+   995→          const j = this.i - idx
+   996→          return j >= 0 && this.bars[j] ? this.bars[j].time : null
+   997→        }
+   998→        if (name === 'tr') {
+   999→          const j = this.i - idx
+  1000→          if (j <= 0) return null
+  1001→          const b = this.bars[j]
+  1002→          const pc = this.bars[j - 1].close
+  1003→          return Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc))
+  1004→        }
+  1005→        if (name === 'barstate') return null
+  1006→      }
+  1007→
+  1008→      // member series e.g. strategy.equity[1] — not supported, fall through
+  1009→      if (expr.obj.k === 'member') {
+  1010→        const m = expr.obj as MemberExpr
+  1011→        if (m.obj.k === 'ident' && SOURCE_SERIES[(m.obj as IdentExpr).name] && m.name === undefined) {
+  1012→          return null
+  1013→        }
+  1014→      }
+  1015→
+  1016→      // generic expression history: ring buffer keyed by node
+  1017→      const state = this.getState(expr.id)
+  1018→      if (!state.data) state.data = { buf: [] as PineValue[] }
+  1019→      const d = state.data as { buf: PineValue[] }
+  1020→      // evaluate obj for current bar (memoized internally), push
+  1021→      const v = this.evalExpr(expr.obj, scope)
+  1022→      d.buf.push(v)
+  1023→      if (d.buf.length > 500) d.buf.shift()
+  1024→      const j = d.buf.length - 1 - idx
+  1025→      if (j < 0) return null
+  1026→      return d.buf[j]
+  1027→    })
+  1028→  }
+  1029→
+  1030→  private sourceAt(b: Bar, name: string): number | null {
+  1031→    switch (name) {
+  1032→      case 'open':
+  1033→        return b.open
+  1034→      case 'high':
+  1035→        return b.high
+  1036→      case 'low':
+  1037→        return b.low
+  1038→      case 'close':
+  1039→        return b.close
+  1040→      case 'volume':
+  1041→        return b.volume
+  1042→      case 'hl2':
+  1043→        return (b.high + b.low) / 2
+  1044→      case 'hlc3':
+  1045→        return (b.high + b.low + b.close) / 3
+  1046→      case 'ohlc4':
+  1047→        return (b.open + b.high + b.low + b.close) / 4
+  1048→    }
+  1049→    return null
+  1050→  }
+  1051→
+  1052→  // ---------- calls ----------
+  1053→
+  1054→  private evalCall(expr: CallExpr, scope: Scope): PineValue {
+  1055→    return this.memoized(expr.id, () => {
+  1056→      const callee = expr.callee
+  1057→
+  1058→      // user function call: f(args)
+  1059→      if (callee.k === 'ident') {
+  1060→        const fn = this.funcs.get((callee as IdentExpr).name)
+  1061→        if (fn) return this.callUserFunction(fn, expr, scope)
+  1062→      }
+  1063→
+  1064→      if (callee.k === 'member') {
+  1065→        const m = callee as MemberExpr
+  1066→        if (m.obj.k === 'ident') {
+  1067→          const ns = (m.obj as IdentExpr).name
+  1068→          const name = m.name
+  1069→          // user function via namespace? no
+  1070→          if (ns === 'ta') {
+  1071→            const fn = NS_TA[name]
+  1072→            if (!fn) throw new PineRuntimeError(`unknown function ta.${name}`, this.lineOf(expr))
+  1073→            return this.callBuiltin(fn, expr, scope)
+  1074→          }
+  1075→          if (ns === 'math') {
+  1076→            const fn = NS_MATH[name]
+  1077→            if (!fn) throw new PineRuntimeError(`unknown function math.${name}`, this.lineOf(expr))
+  1078→            return this.callBuiltin(fn, expr, scope)
+  1079→          }
+  1080→          if (ns === 'str') {
+  1081→            const fn = NS_STR[name]
+  1082→            if (!fn) throw new PineRuntimeError(`unknown function str.${name}`, this.lineOf(expr))
+  1083→            return this.callBuiltin(fn, expr, scope)
+  1084→          }
+  1085→          if (ns === 'color') {
+  1086→            const fn = NS_COLOR[name]
+  1087→            if (!fn) throw new PineRuntimeError(`unknown function color.${name}`, this.lineOf(expr))
+  1088→            return this.callBuiltin(fn, expr, scope)
+  1089→          }
+  1090→          if (ns === 'input') {
+  1091→            const fn = NS_INPUT[name] ?? NS_INPUT.int
+  1092→            return this.callBuiltin(fn, expr, scope)
+  1093→          }
+  1094→          if (ns === 'strategy') {
+  1095→            return this.callStrategyMethod(name, expr, scope)
+  1096→          }
+  1097→          if (ns === 'request') {
+  1098→            // security() not supported — return null
+  1099→            return null
+  1100→          }
+  1101→        }
+  1102→      }
+  1103→
+  1104→      const topFn = TOPLEVEL[callee.k === 'ident' ? (callee as IdentExpr).name : '']
+  1105→      if (topFn) return this.callBuiltin(topFn, expr, scope)
+  1106→
+  1107→      throw new PineRuntimeError('unknown function call', this.lineOf(expr))
+  1108→    })
+  1109→  }
+  1110→
+  1111→  private evalArgs(expr: CallExpr, scope: Scope): BuiltinArg[] {
+  1112→    return expr.args.map((a) => ({ name: a.name, value: this.evalExpr(a.expr, scope), node: a.expr }))
+  1113→  }
+  1114→
+  1115→  private makeCtx(expr: CallExpr, args: BuiltinArg[]): BuiltinCtx {
+  1116→    const rtApi = this as unknown as import('./types').RtApi
+  1117→    const findArg = (pos: number, name?: string): BuiltinArg | undefined => {
+  1118→      if (name) {
+  1119→        const named = args.find((a) => a.name === name)
+  1120→        if (named) return named
+  1121→      }
+  1122→      return args[pos]
+  1123→    }
+  1124→    const ctx: BuiltinCtx = {
+  1125→      rt: rtApi,
+  1126→      node: expr,
+  1127→      state: this.getState(expr.id),
+  1128→      args,
+  1129→      raw: (pos, name) => {
+  1130→        const a = findArg(pos, name)
+  1131→        return a ? a.value : null
+  1132→      },
+  1133→      num: (pos, name, def) => {
+  1134→        const a = findArg(pos, name)
+  1135→        if (!a) return def ?? null
+  1136→        const v = numOr(a.value)
+  1137→        return v === null ? (def ?? null) : v
+  1138→      },
+  1139→      int: (pos, name, def) => {
+  1140→        const a = findArg(pos, name)
+  1141→        if (!a) return def ?? null
+  1142→        const v = numOr(a.value)
+  1143→        return v === null ? (def ?? null) : Math.round(v)
+  1144→      },
+  1145→      bool: (pos, name, def) => {
+  1146→        const a = findArg(pos, name)
+  1147→        if (!a) return def ?? null
+  1148→        if (a.value === true) return true
+  1149→        if (a.value === false || a.value === null) return false
+  1150→        return Boolean(a.value)
+  1151→      },
+  1152→      str: (pos, name, def) => {
+  1153→        const a = findArg(pos, name)
+  1154→        if (!a || a.value === null) return def ?? null
+  1155→        return stringify(a.value)
+  1156→      },
+  1157→      color: (pos, name, def) => {
+  1158→        const a = findArg(pos, name)
+  1159→        if (!a || a.value === null) return def ? hexToColor(def) : null
+  1160→        return toColor(a.value)
+  1161→      },
+  1162→      named: (name) => args.find((a) => a.name === name),
+  1163→      has: (pos, name) => {
+  1164→        const a = findArg(pos, name)
+  1165→        return a !== undefined && a.value !== null
+  1166→      },
+  1167→    }
+  1168→    return ctx
+  1169→  }
+  1170→
+  1171→  private callBuiltin(fn: BuiltinFn, expr: CallExpr, scope: Scope): PineValue {
+  1172→    const args = this.evalArgs(expr, scope)
+  1173→    const ctx = this.makeCtx(expr, args)
+  1174→    return fn(ctx)
+  1175→  }
+  1176→
+  1177→  private callStrategyMethod(name: string, expr: CallExpr, scope: Scope): PineValue {
+  1178→    const st = this.strategy!
+  1179→    const args = this.evalArgs(expr, scope)
+  1180→    const ctx = this.makeCtx(expr, args)
+  1181→
+  1182→    if (name === 'entry' || name === 'order') {
+  1183→      const id = ctx.str(0, undefined, 'Long')
+  1184→      const dir = ctx.raw(1)
+  1185→      const side: 'long' | 'short' = dir === 'short' ? 'short' : 'long'
+  1186→      st.pendingEntry = { id: id ?? 'Long', side, qty: null }
+  1187→      return null
+  1188→    }
+  1189→    if (name === 'close' || name === 'close_all') {
+  1190→      st.pendingClose = true
+  1191→      return null
+  1192→    }
+  1193→    if (name === 'exit') {
+  1194→      const stop = ctx.num(2, 'stop')
+  1195→      const limit = ctx.num(3, 'limit')
+  1196→      st.brackets = {
+  1197→        stop: stop ?? undefined,
+  1198→        limit: limit ?? undefined,
+  1199→        fromId: ctx.str(1, 'from_entry') ?? undefined,
+  1200→      }
+  1201→      return null
+  1202→    }
+  1203→    if (name === 'cancel' || name === 'cancel_all') return null
+  1204→    return null
+  1205→  }
+  1206→
+  1207→  private callUserFunction(fn: FuncRef, expr: CallExpr, scope: Scope): PineValue {
+  1208→    const def = fn.__func
+  1209→
+  1210→    if (this.callStackDepth > 32) {
+  1211→      throw new PineRuntimeError('maximum function call depth exceeded', this.lineOf(expr))
+  1212→    }
+  1213→
+  1214→    const site = this.getFuncSite(expr.id)
+  1215→    const isStateful = functionIsStateful(def)
+  1216→
+  1217→    // stateful functions persist their locals across bars (per call site);
+  1218→    // pure functions get a fresh scope on every call
+  1219→    const varsMap = isStateful ? site.locals : new Map<string, VarCell>()
+  1220→    const localScope: Scope = { vars: varsMap, parent: scope }
+  1221→
+  1222→    // bind params
+  1223→    const argVals = expr.args.map((a) => this.evalExpr(a.expr, scope))
+  1224→    def.params.forEach((p, idx) => {
+  1225→      let cell = varsMap.get(p)
+  1226→      if (!cell) {
+  1227→        cell = { name: p, isVar: isStateful, initDone: true, history: [] }
+  1228→        varsMap.set(p, cell)
+  1229→      }
+  1230→      cell.history[this.i] = argVals[idx] ?? null
+  1231→    })
+  1232→
+  1233→    this.callStackDepth++
+  1234→    try {
+  1235→      const saved = this.lastExprValue
+  1236→      this.execBlock(def.body, localScope)
+  1237→      const v = this.lastExprValue
+  1238→      this.lastExprValue = saved
+  1239→      if (def.ret !== null) return this.evalExpr(def.ret, localScope)
+  1240→      return v
+  1241→    } finally {
+  1242→      this.callStackDepth--
+  1243→    }
+  1244→  }
+  1245→
+  1246→  private getFuncSite(nodeId: number): FuncSiteState {
+  1247→    let s = this.funcSites.get(nodeId)
+  1248→    if (!s) {
+  1249→      s = { locals: new Map() }
+  1250→      this.funcSites.set(nodeId, s)
+  1251→    }
+  1252→    return s
+  1253→  }
+  1254→
+  1255→  // ---------- utilities ----------
+  1256→
+  1257→  getSourceRefSeries(ref: SourceRef): (number | null)[] {
+  1258→    return this.sourceArray(ref.__source)
+  1259→  }
+  1260→}
+  1261→
+  1262→// ---------- helpers ----------
+  1263→
+  1264→function numOr(v: PineValue): number | null {
+  1265→  if (v === null || v === undefined) return null
+  1266→  if (typeof v === 'number') return v
+  1267→  if (typeof v === 'boolean') return v ? 1 : 0
+  1268→  return null
+  1269→}
+  1270→
+  1271→function stringify(v: PineValue): string {
+  1272→  if (v === null) return 'na'
+  1273→  if (typeof v === 'number') return String(v)
+  1274→  if (typeof v === 'boolean') return v ? 'true' : 'false'
+  1275→  if (isColor(v)) return colorToCss(v)
+  1276→  return String(v)
+  1277→}
+  1278→
+  1279→function looseEq(l: PineValue, r: PineValue): boolean {
+  1280→  if (typeof l === 'number' && typeof r === 'number') return l === r
+  1281→  if (typeof l === 'boolean' || typeof r === 'boolean') return Boolean(l) === Boolean(r)
+  1282→  if (typeof l === 'string' && typeof r === 'string') return l === r
+  1283→  if (isColor(l) && isColor(r)) return colorToCss(l) === colorToCss(r)
+  1284→  if (typeof l === 'object' && typeof r === 'object' && l !== null && r !== null) {
+  1285→    return l === r
+  1286→  }
+  1287→  return l === r
+  1288→}
+  1289→
+  1290→function functionIsStateful(def: FuncDefStmt): boolean {
+  1291→  // a function is stateful if it calls ta.* / any function or uses history indexing
+  1292→  const visit = (node: unknown): boolean => {
+  1293→    if (!node || typeof node !== 'object') return false
+  1294→    const rec = node as Record<string, unknown>
+  1295→    if (rec.k === 'call' || rec.k === 'index') return true
+  1296→    for (const key of Object.keys(rec)) {
+  1297→      const v = rec[key]
+  1298→      if (Array.isArray(v)) {
+  1299→        for (const item of v) if (visit(item)) return true
+  1300→      } else if (v && typeof v === 'object') {
+  1301→        if (visit(v)) return true
+  1302→      }
+  1303→    }
+  1304→    return false
+  1305→  }
+  1306→  if (def.ret && visit(def.ret)) return true
+  1307→  return def.body.some((s) => visit(s))
+  1308→}
+  1309→
+  1310→// ---------- public API ----------
+  1311→
+  1312→export function runPineScript(
+  1313→  code: string,
+  1314→  bars: Bar[],
+  1315→  options: {
+  1316→    symbol?: string
+  1317→    timeFrame?: string
+  1318→    paramOverrides?: Record<number, number | boolean | string>
+  1319→  } = {}
+  1320→): RunResult {
+  1321→  const t0 = Date.now()
+  1322→  const rt = new PineRuntime()
+  1323→  rt.loadBars(bars)
+  1324→  const result: RunResult = {
+  1325→    ok: false,
+  1326→    meta: rt.meta,
+  1327→    bars: bars.length,
+  1328→    plots: [],
+  1329→    shapes: [],
+  1330→    hlines: [],
+  1331→    bgcolors: [],
+  1332→    barcolors: [],
+  1333→    fills: [],
+  1334→    alertConditions: [],
+  1335→    inputs: [],
+  1336→    firedAlerts: [],
+  1337→    runtimeMs: 0,
+  1338→  }
+  1339→  try {
+  1340→    const program = parse(code)
+  1341→    rt.run(program, {
+  1342→      symbol: options.symbol ?? 'BTCUSDT',
+  1343→      timeFrame: options.timeFrame ?? '1h',
+  1344→      paramOverrides: options.paramOverrides ?? {},
+  1345→    })
+  1346→    result.ok = true
+  1347→    result.meta = rt.meta
+  1348→    result.plots = rt.plots
+  1349→    result.shapes = rt.shapes
+  1350→    result.hlines = rt.hlines
+  1351→    result.bgcolors = rt.bgcolors
+  1352→    result.barcolors = rt.barcolors
+  1353→    result.fills = rt.fills
+  1354→    result.alertConditions = rt.alertConditions
+  1355→    result.inputs = rt.inputs
+  1356→    result.firedAlerts = rt.firedAlerts
+  1357→    if (rt.meta.kind === 'strategy') {
+  1358→      result.strategy = rt.buildStrategyReport()
+  1359→    }
+  1360→  } catch (e) {
+  1361→    if (e instanceof PineSyntaxError || e instanceof PineRuntimeError) {
+  1362→      result.error = { message: e.message, line: e.line }
+  1363→    } else {
+  1364→      const err = e as Error
+  1365→      result.error = { message: err.message || 'unknown error', line: 0 }
+  1366→    }
+  1367→  }
+  1368→  result.runtimeMs = Date.now() - t0
+  1369→  return result
+  1370→}
+  1371→
+  1372→// Quick parse-only validation (syntax check)
+  1373→export function validatePineScript(code: string): { ok: boolean; error?: { message: string; line: number } } {
+  1374→  try {
+  1375→    parse(code)
+  1376→    return { ok: true }
+  1377→  } catch (e) {
+  1378→    if (e instanceof PineSyntaxError) return { ok: false, error: { message: e.message, line: e.line } }
+  1379→    const err = e as Error
+  1380→    return { ok: false, error: { message: err.message, line: 0 } }
+  1381→  }
+  1382→}
+  1383→
+  1384→export { PineSyntaxError } from './lexer'
+  1385→export type { Program, Expr, Stmt } from './parser'
+  1386→

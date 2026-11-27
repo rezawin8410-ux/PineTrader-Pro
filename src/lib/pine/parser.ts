@@ -72,6 +72,11 @@ export interface TernExpr {
   b: Expr
   id: number
 }
+export interface ArrExpr {
+  k: 'arr'
+  items: Expr[]
+  id: number
+}
 
 export type Expr =
   | NumExpr
@@ -86,6 +91,7 @@ export type Expr =
   | BinExpr
   | UnExpr
   | TernExpr
+  | ArrExpr
 
 export interface ArgExpr {
   name?: string
@@ -604,15 +610,19 @@ export class Parser {
           return e
         }
         if (t.value === '[') {
-          // tuple value expression (rare) — treat as na
+          // tuple/array literal expression: [a, b, ...]
           this.next()
-          let depth = 1
-          while (depth > 0 && this.peek().type !== 'eof') {
-            const tt = this.next()
-            if (tt.type === 'op' && tt.value === '[') depth++
-            if (tt.type === 'op' && tt.value === ']') depth--
+          const items: Expr[] = []
+          while (!this.isOp(']')) {
+            if (this.peek().type === 'newline') {
+              this.next()
+              continue
+            }
+            items.push(this.parseExpr())
+            if (this.isOp(',')) this.next()
           }
-          return { k: 'na', id: nextId() }
+          this.expectOp(']')
+          return { k: 'arr', items, id: nextId() }
         }
         break
     }

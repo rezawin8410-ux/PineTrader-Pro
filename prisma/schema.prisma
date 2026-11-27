@@ -14,21 +14,39 @@ model Script {
   type      String   @default("indicator") // indicator | strategy
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  versions ScriptVersion[]
+}
+
+model ScriptVersion {
+  id        String   @id @default(cuid())
+  scriptId  String
+  code      String
+  createdAt DateTime @default(now())
+
+  script Script @relation(fields: [scriptId], references: [id], onDelete: Cascade)
 }
 
 model Alert {
-  id             String   @id @default(cuid())
-  symbol         String
-  interval       String   @default("15m")
-  kind           String   // price_above | price_below | script_condition
-  threshold      Float?
-  scriptId       String?
-  conditionTitle String?
-  message        String?
-  enabled        Boolean  @default(true)
-  status         String   @default("active") // active | triggered | paused
-  triggeredCount Int      @default(0)
+  id              String    @id @default(cuid())
+  symbol          String
+  interval        String    @default("15m")
+  kind            String // price_above | price_below | script_condition | ma_cross
+  threshold       Float?
+  scriptId        String?
+  conditionTitle  String?
+  message         String?
+  enabled         Boolean   @default(true)
+  status          String    @default("active") // active | triggered | paused
+  triggeredCount  Int       @default(0)
   lastTriggeredAt DateTime?
+  // compound conditions
+  logic      String  @default("any") // any | all  (how main + price condition combine)
+  priceCond  String? // above | below
+  priceValue Float?
+  // delivery channels
+  notifyTelegram Boolean @default(false)
+  notifyWebhook  Boolean @default(false)
   createdAt      DateTime @default(now())
 
   events AlertEvent[]
@@ -39,6 +57,7 @@ model AlertEvent {
   alertId   String
   price     Float
   message   String
+  delivered String? // telegram | webhook | both | null
   createdAt DateTime @default(now())
 
   alert Alert @relation(fields: [alertId], references: [id], onDelete: Cascade)
@@ -54,8 +73,14 @@ model Drawing {
   id        String   @id @default(cuid())
   symbol    String
   interval  String
-  tool      String   // trendline | hline | rect | fib
-  points    String   // JSON array of {time, price}
+  tool      String // trendline | hline | rect | fib | text | circle
+  points    String // JSON array of {time, price}
+  text      String? // for text tool
   color     String   @default("#2962FF")
   createdAt DateTime @default(now())
+}
+
+model AppSetting {
+  key   String @id
+  value String
 }

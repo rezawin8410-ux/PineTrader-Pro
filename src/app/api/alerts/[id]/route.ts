@@ -15,6 +15,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (typeof body.status === 'string') data.status = body.status
   if (typeof body.message === 'string') data.message = body.message
   if (typeof body.lastTriggeredAt !== 'undefined') data.lastTriggeredAt = new Date(body.lastTriggeredAt)
+  if (typeof body.notifyTelegram === 'boolean') data.notifyTelegram = body.notifyTelegram
+  if (typeof body.notifyWebhook === 'boolean') data.notifyWebhook = body.notifyWebhook
+  if (body.logic === 'any' || body.logic === 'all') data.logic = body.logic
+  if (body.priceCond === 'above' || body.priceCond === 'below' || body.priceCond === null) data.priceCond = body.priceCond
+  if (body.priceValue === null || typeof body.priceValue === 'number') data.priceValue = body.priceValue
   const alert = await db.alert.update({ where: { id }, data }).catch(() => null)
   if (!alert) return NextResponse.json({ error: 'not found' }, { status: 404 })
   return NextResponse.json({ data: alert })

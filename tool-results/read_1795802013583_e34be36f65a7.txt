@@ -1,0 +1,946 @@
+     1→'use client'
+     2→
+     3→// Main chart panel — TradingView-style chart with indicator panes, drawing tools, live data
+     4→import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+     5→import {
+     6→  createChart,
+     7→  CandlestickSeries,
+     8→  HistogramSeries,
+     9→  LineSeries,
+    10→  ColorType,
+    11→  CrosshairMode,
+    12→  LineStyle,
+    13→  createSeriesMarkers,
+    14→  type IChartApi,
+    15→  type ISeriesApi,
+    16→  type ISeriesMarkersPluginApi,
+    17→  type SeriesMarker,
+    18→  type Time,
+    19→  type UTCTimestamp,
+    20→  type IPriceLine,
+    21→} from 'lightweight-charts'
+    22→import { useApp } from '@/lib/store/app'
+    23→import { useKlines, fmtPrice, fmtCompact } from '@/lib/store/klines'
+    24→import { runPineScript } from '@/lib/pine/engine'
+    25→import type { Bar, RunResult } from '@/lib/pine/types'
+    26→import { t } from '@/lib/i18n'
+    27→import { cn } from '@/lib/utils'
+    28→import { IndicatorPicker } from '@/components/IndicatorPicker'
+    29→import {
+    30→  MousePointer2,
+    31→  TrendingUp,
+    32→  Minus,
+    33→  Square,
+    34→  Ruler,
+    35→  Eraser,
+    36→  Trash2,
+    37→  Layers,
+    38→  RefreshCw,
+    39→  X,
+    40→  Activity,
+    41→} from 'lucide-react'
+    42→
+    43→type Tool = 'cursor' | 'trendline' | 'hline' | 'rect' | 'fib' | 'erase'
+    44→
+    45→interface DrawingPoint {
+    46→  time: number
+    47→  price: number
+    48→}
+    49→
+    50→interface Drawing {
+    51→  id: string
+    52→  tool: string
+    53→  points: DrawingPoint[]
+    54→  color: string
+    55→}
+    56→
+    57→const DRAW_COLORS = ['#2962FF', '#F23645', '#26A69A', '#FF9800', '#FFFFFF', '#AB47BC']
+    58→
+    59→const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
+    60→
+    61→export function ChartPanel() {
+    62→  const lang = useApp((s) => s.lang)
+    63→  const symbol = useApp((s) => s.symbol)
+    64→  const interval = useApp((s) => s.interval)
+    65→  const setSymbol = useApp((s) => s.setSymbol)
+    66→  const setInterval = useApp((s) => s.setInterval)
+    67→  const indicators = useApp((s) => s.indicators)
+    68→  const removeIndicator = useApp((s) => s.removeIndicator)
+    69→
+    70→  const { bars, source, reload } = useKlines(symbol, interval, 500)
+    71→  const [pickerOpen, setPickerOpen] = useState(false)
+    72→  const [tool, setTool] = useState<Tool>('cursor')
+    73→  const [drawColor, setDrawColor] = useState(DRAW_COLORS[0])
+    74→  const [crosshairData, setCrosshairData] = useState<{ o: number; h: number; l: number; c: number; time: number } | null>(null)
+    75→  const [legendValues, setLegendValues] = useState<{ uid: string; name: string; values: (string | null)[] }[]>([])
+    76→
+    77→  const containerRef = useRef<HTMLDivElement>(null)
+    78→  const overlayRef = useRef<HTMLCanvasElement>(null)
+    79→  const chartRef = useRef<IChartApi | null>(null)
+    80→  const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
+    81→  const volumeRef = useRef<ISeriesApi<'Histogram'> | null>(null)
+    82→  const indSeriesRef = useRef<Map<string, ISeriesApi<any>[]>>(new Map())
+    83→  const markersRef = useRef<Map<string, ISeriesMarkersPluginApi<Time>>>(new Map())
+    84→  const priceLinesRef = useRef<IPriceLine[]>([])
+    85→  const tradesMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
+    86→  const resultsRef = useRef<Map<string, RunResult>>(new Map())
+    87→
+    88→  // drawings
+    89→  const [drawings, setDrawings] = useState<Drawing[]>([])
+    90→  const pendingRef = useRef<{ tool: Tool; p1: DrawingPoint; p2: DrawingPoint } | null>(null)
+    91→  const barsRef = useRef<Bar[]>([])
+    92→
+    93→  // run all active indicators (pure computation, memoized)
+    94→  const results = useMemo(() => {
+    95→    const map = new Map<string, RunResult>()
+    96→    if (bars.length === 0) return map
+    97→    for (const ind of indicators) {
+    98→      map.set(
+    99→        ind.uid,
+   100→        runPineScript(ind.code, bars, {
+   101→          symbol,
+   102→          timeFrame: interval,
+   103→          paramOverrides: ind.params,
+   104→        })
+   105→      )
+   106→    }
+   107→    return map
+   108→  }, [bars, indicators, symbol, interval])
+   109→
+   110→  // keep a ref in sync for event handlers
+   111→  useEffect(() => {
+   112→    resultsRef.current = results
+   113→    barsRef.current = bars
+   114→  }, [results, bars])
+   115→
+   116→  // ---------- chart init ----------
+   117→  useEffect(() => {
+   118→    if (!containerRef.current) return
+   119→    const chart = createChart(containerRef.current, {
+   120→      autoSize: true,
+   121→      layout: {
+   122→        background: { type: ColorType.Solid, color: '#131722' },
+   123→        textColor: '#9598a1',
+   124→        fontSize: 11,
+   125→        panes: { separatorColor: '#2a2e39', separatorHoverColor: '#2962ff33' },
+   126→      },
+   127→      grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
+   128→      crosshair: { mode: CrosshairMode.Normal },
+   129→      timeScale: {
+   130→        borderColor: '#2a2e39',
+   131→        timeVisible: true,
+   132→        secondsVisible: false,
+   133→        rightOffset: 6,
+   134→        barSpacing: 8,
+   135→      },
+   136→      rightPriceScale: { borderColor: '#2a2e39', scaleMargins: { top: 0.1, bottom: 0.22 } },
+   137→      leftPriceScale: { visible: false },
+   138→    })
+   139→    chartRef.current = chart
+   140→
+   141→    const candles = chart.addSeries(CandlestickSeries, {
+   142→      upColor: '#26a69a',
+   143→      downColor: '#f23645',
+   144→      borderVisible: false,
+   145→      wickUpColor: '#26a69a',
+   146→      wickDownColor: '#f23645',
+   147→    })
+   148→    // expose for debugging (harmless in production)
+   149→    ;(window as unknown as Record<string, unknown>).__ptChart = chart
+   150→    ;(window as unknown as Record<string, unknown>).__ptCandles = candles
+   151→    candleRef.current = candles
+   152→
+   153→    const vol = chart.addSeries(
+   154→      HistogramSeries,
+   155→      {
+   156→        priceFormat: { type: 'volume' },
+   157→        priceLineVisible: false,
+   158→        lastValueVisible: false,
+   159→        priceScaleId: 'vol',
+   160→      },
+   161→      0
+   162→    )
+   163→    vol.priceScale().applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } })
+   164→    volumeRef.current = vol
+   165→
+   166→    // crosshair legend
+   167→    chart.subscribeCrosshairMove((param) => {
+   168→      const cs = candleRef.current
+   169→      if (!cs || !param.time) {
+   170→        setCrosshairData(null)
+   171→        return
+   172→      }
+   173→      const data = param.seriesData.get(cs) as { open: number; high: number; low: number; close: number } | undefined
+   174→      if (data) {
+   175→        setCrosshairData({
+   176→          o: data.open,
+   177→          h: data.high,
+   178→          l: data.low,
+   179→          c: data.close,
+   180→          time: param.time as number,
+   181→        })
+   182→      }
+   183→      // indicator values at crosshair
+   184→      const vals: { uid: string; name: string; values: (string | null)[] }[] = []
+   185→      for (const ind of useApp.getState().indicators) {
+   186→        const res = resultsRef.current.get(ind.uid)
+   187→        if (!res) continue
+   188→        const timeVal = param.time as number
+   189→        let idx = -1
+   190→        for (let i = barsRef.current.length - 1; i >= 0; i--) {
+   191→          if (barsRef.current[i].time === timeVal) {
+   192→            idx = i
+   193→            break
+   194→          }
+   195→        }
+   196→        if (idx < 0) continue
+   197→        vals.push({
+   198→          uid: ind.uid,
+   199→          name: res.meta.shortTitle || res.meta.title,
+   200→          values: res.plots.map((p) => {
+   201→            const v = p.data[idx]
+   202→            return v === null || v === undefined ? null : fmtPrice(v)
+   203→          }),
+   204→        })
+   205→      }
+   206→      setLegendValues(vals)
+   207→    })
+   208→
+   209→    return () => {
+   210→      chart.remove()
+   211→      chartRef.current = null
+   212→      candleRef.current = null
+   213→      volumeRef.current = null
+   214→      indSeriesRef.current = new Map()
+   215→      markersRef.current = new Map()
+   216→      tradesMarkersRef.current = null
+   217→    }
+   218→  }, [])
+   219→
+   220→  // ---------- feed candles + volume ----------
+   221→  useEffect(() => {
+   222→    const cs = candleRef.current
+   223→    const vol = volumeRef.current
+   224→    if (!cs || !vol || bars.length === 0) return
+   225→    const candleData = bars.map((b) => ({
+   226→      time: b.time as UTCTimestamp,
+   227→      open: b.open,
+   228→      high: b.high,
+   229→      low: b.low,
+   230→      close: b.close,
+   231→    }))
+   232→    const volData = bars.map((b) => ({
+   233→      time: b.time as UTCTimestamp,
+   234→      value: b.volume,
+   235→      color: b.close >= b.open ? 'rgba(38,166,154,0.45)' : 'rgba(242,54,69,0.45)',
+   236→    }))
+   237→    cs.setData(candleData)
+   238→    vol.setData(volData)
+   239→  }, [bars])
+   240→
+   241→  // fit content when symbol/interval changes
+   242→  useEffect(() => {
+   243→    if (!chartRef.current || bars.length === 0) return
+   244→    chartRef.current.timeScale().fitContent()
+   245→  }, [symbol, interval])
+   246→
+   247→  // ---------- run indicators & rebuild series ----------
+   248→  const clearIndicatorSeries = useCallback(() => {
+   249→    const chart = chartRef.current
+   250→    if (!chart) return
+   251→    for (const [, seriesArr] of indSeriesRef.current) {
+   252→      for (const s of seriesArr) {
+   253→        try {
+   254→          chart.removeSeries(s)
+   255→        } catch {
+   256→          /* pane removed */
+   257→        }
+   258→      }
+   259→    }
+   260→    indSeriesRef.current = new Map()
+   261→    for (const [, m] of markersRef.current) {
+   262→      m.setMarkers([])
+   263→    }
+   264→    markersRef.current = new Map()
+   265→    for (const pl of priceLinesRef.current) {
+   266→      try {
+   267→        candleRef.current?.removePriceLine(pl)
+   268→      } catch {}
+   269→    }
+   270→    priceLinesRef.current = []
+   271→    if (tradesMarkersRef.current) {
+   272→      tradesMarkersRef.current.setMarkers([])
+   273→      tradesMarkersRef.current = null
+   274→    }
+   275→    // remove panes beyond 0
+   276→    try {
+   277→      const paneCount = chart.panes().length
+   278→      for (let i = paneCount - 1; i >= 1; i--) chart.removePane(i)
+   279→    } catch {}
+   280→  }, [])
+   281→
+   282→  useEffect(() => {
+   283→    const chart = chartRef.current
+   284→    const candles = candleRef.current
+   285→    if (!chart || !candles || bars.length === 0) return
+   286→
+   287→    clearIndicatorSeries()
+   288→
+   289→    let paneIdx = 1
+   290→    const allMarkers: SeriesMarker<Time>[] = []
+   291→
+   292→    for (const ind of indicators) {
+   293→      const res = results.get(ind.uid)
+   294→      if (!res || !res.ok) continue
+   295→
+   296→      const seriesArr: ISeriesApi<any>[] = []
+   297→      const paneBase = res.meta.overlay || res.meta.kind === 'strategy' ? 0 : paneIdx++
+   298→
+   299→      // plots
+   300→      for (const plot of res.plots) {
+   301→        const pane = plot.overlay ? 0 : paneBase
+   302→        if (pane > 0 && paneIdx === paneBase && pane === paneBase) {
+   303→          // ensure pane exists — addSeries creates it lazily
+   304→        }
+   305→        const colors = plot.colorData
+   306→        if (plot.style === 'histogram' || plot.style === 'columns') {
+   307→          const s = chart.addSeries(
+   308→            HistogramSeries,
+   309→            {
+   310→              color: plot.color || '#2962ff',
+   311→              priceLineVisible: false,
+   312→              lastValueVisible: false,
+   313→              base: plot.histbase,
+   314→            },
+   315→            pane
+   316→          )
+   317→          s.setData(
+   318→            bars.map((b, i) => ({
+   319→              time: b.time as UTCTimestamp,
+   320→              value: plot.data[i] ?? 0,
+   321→              color: colors?.[i] || plot.color || '#2962ff',
+   322→            }))
+   323→          )
+   324→          seriesArr.push(s)
+   325→        } else if (plot.style === 'area') {
+   326→          const s = chart.addSeries(
+   327→            LineSeries,
+   328→            {
+   329→              color: plot.color || '#2962ff',
+   330→              lineWidth: Math.max(1, Math.min(3, plot.lineWidth as 1 | 2 | 3 | 4)) as 1 | 2 | 3 | 4,
+   331→              priceLineVisible: false,
+   332→            },
+   333→            pane
+   334→          )
+   335→          s.setData(
+   336→            bars.map((b, i) => ({ time: b.time as UTCTimestamp, value: plot.data[i] ?? NaN })).filter((d) => !Number.isNaN(d.value))
+   337→          )
+   338→          seriesArr.push(s)
+   339→        } else {
+   340→          const s = chart.addSeries(
+   341→            LineSeries,
+   342→            {
+   343→              color: plot.color || '#2962ff',
+   344→              lineWidth: Math.max(1, Math.min(3, plot.lineWidth as 1 | 2 | 3 | 4)) as 1 | 2 | 3 | 4,
+   345→              priceLineVisible: false,
+   346→              lastValueVisible: true,
+   347→            },
+   348→            pane
+   349→          )
+   350→          s.setData(
+   351→            bars
+   352→              .map((b, i) => ({ time: b.time as UTCTimestamp, value: plot.data[i] ?? NaN }))
+   353→              .filter((d) => !Number.isNaN(d.value))
+   354→          )
+   355→          seriesArr.push(s)
+   356→        }
+   357→      }
+   358→
+   359→      // hlines (attach as price lines to first series of the pane)
+   360→      for (const hl of res.hlines) {
+   361→        const target = hl.overlay ? candles : seriesArr[0]
+   362→        if (!target) continue
+   363→        try {
+   364→          const pl = (target as ISeriesApi<'Line'>).createPriceLine({
+   365→            price: hl.price,
+   366→            color: hl.color,
+   367→            lineWidth: 1,
+   368→            lineStyle:
+   369→              hl.style === 'dashed' ? LineStyle.Dashed : hl.style === 'dotted' ? LineStyle.Dotted : LineStyle.Solid,
+   370→            axisLabelVisible: true,
+   371→            title: hl.title,
+   372→          })
+   373→          priceLinesRef.current.push(pl)
+   374→        } catch {}
+   375→      }
+   376→
+   377→      // shapes → markers
+   378→      for (const shape of res.shapes) {
+   379→        const sizeMap: Record<string, number> = { tiny: 0.5, s: 0.7, small: 0.9, normal: 1.4, large: 2, huge: 3 }
+   380→        for (const mk of shape.markers) {
+   381→          const bar = bars[mk.index]
+   382→          if (!bar) continue
+   383→          const shapeStr = mk.shape.startsWith('triangleup') || mk.shape === 'labelup' || mk.shape === 'arrowup'
+   384→            ? 'arrowUp'
+   385→            : mk.shape.startsWith('triangledown') || mk.shape === 'labeldown' || mk.shape === 'arrowdown'
+   386→              ? 'arrowDown'
+   387→              : mk.shape === 'square'
+   388→                ? 'square'
+   389→                : mk.shape === 'cross' || mk.shape === 'xcross'
+   390→                  ? 'square'
+   391→                  : 'circle'
+   392→          allMarkers.push({
+   393→            time: bar.time as UTCTimestamp,
+   394→            position: mk.position === 'aboveBar' ? 'aboveBar' : 'belowBar',
+   395→            color: mk.color,
+   396→            shape: shapeStr as SeriesMarker<Time>['shape'],
+   397→            size: sizeMap[mk.size] ?? 8,
+   398→            text: mk.text || undefined,
+   399→          })
+   400→        }
+   401→      }
+   402→
+   403→      // strategy trades → markers + entry lines
+   404→      if (res.strategy) {
+   405→        for (const tr of res.strategy.trades) {
+   406→          allMarkers.push({
+   407→            time: tr.entryTime as UTCTimestamp,
+   408→            position: tr.side === 'long' ? 'belowBar' : 'aboveBar',
+   409→            color: tr.side === 'long' ? '#26a69a' : '#f23645',
+   410→            shape: tr.side === 'long' ? 'arrowUp' : 'arrowDown',
+   411→            size: 1.1,
+   412→          })
+   413→          allMarkers.push({
+   414→            time: tr.exitTime as UTCTimestamp,
+   415→            position: tr.side === 'long' ? 'aboveBar' : 'belowBar',
+   416→            color: tr.pnlQuote > 0 ? '#26a69a' : '#f23645',
+   417→            shape: 'circle',
+   418→            size: 0.9,
+   419→            text: `${tr.pnlPct > 0 ? '+' : ''}${tr.pnlPct.toFixed(1)}%`,
+   420→          })
+   421→        }
+   422→      }
+   423→
+   424→      indSeriesRef.current.set(ind.uid, seriesArr)
+   425→    }
+   426→
+   427→    // apply markers once
+   428→    if (allMarkers.length) {
+   429→      allMarkers.sort((a, b) => (a.time as number) - (b.time as number))
+   430→      const plugin = createSeriesMarkers(candles, allMarkers)
+   431→      tradesMarkersRef.current = plugin
+   432→      markersRef.current.set('main', plugin)
+   433→    }
+   434→  }, [bars, indicators, results, symbol, interval, clearIndicatorSeries])
+   435→
+   436→  // ---------- load drawings ----------
+   437→  useEffect(() => {
+   438→    if (!symbol) return
+   439→    fetch(`/api/drawings?symbol=${symbol}&interval=${interval}`)
+   440→      .then((r) => r.json())
+   441→      .then((j) => {
+   442→        const ds = (j.data || []).map((d: { id: string; tool: string; points: string; color: string }) => ({
+   443→          id: d.id,
+   444→          tool: d.tool,
+   445→          points: JSON.parse(d.points),
+   446→          color: d.color,
+   447→        }))
+   448→        setDrawings(ds)
+   449→      })
+   450→      .catch(() => {})
+   451→  }, [symbol, interval])
+   452→
+   453→  // ---------- drawing overlay ----------
+   454→  const toCoords = useCallback((p: DrawingPoint): { x: number; y: number } | null => {
+   455→    const chart = chartRef.current
+   456→    const cs = candleRef.current
+   457→    if (!chart || !cs) return null
+   458→    const x = chart.timeScale().timeToCoordinate(p.time as Time)
+   459→    const y = cs.priceToCoordinate(p.price)
+   460→    if (x === null || y === null) return null
+   461→    return { x, y }
+   462→  }, [])
+   463→
+   464→  const fromCoords = useCallback((x: number, y: number): DrawingPoint | null => {
+   465→    const chart = chartRef.current
+   466→    const cs = candleRef.current
+   467→    if (!chart || !cs) return null
+   468→    const time = chart.timeScale().coordinateToTime(x)
+   469→    const price = cs.coordinateToPrice(y)
+   470→    if (time === null || price === null) return null
+   471→    return { time: time as number, price: price as number }
+   472→  }, [])
+   473→
+   474→  const redrawCanvas = useCallback(() => {
+   475→    const canvas = overlayRef.current
+   476→    if (!canvas) return
+   477→    const rect = canvas.getBoundingClientRect()
+   478→    const dpr = window.devicePixelRatio || 1
+   479→    if (canvas.width !== rect.width * dpr || canvas.height !== rect.height * dpr) {
+   480→      canvas.width = rect.width * dpr
+   481→      canvas.height = rect.height * dpr
+   482→    }
+   483→    const ctx = canvas.getContext('2d')
+   484→    if (!ctx) return
+   485→    ctx.clearRect(0, 0, canvas.width, canvas.height)
+   486→    ctx.save()
+   487→    ctx.scale(dpr, dpr)
+   488→
+   489→    const drawSeg = (p1: DrawingPoint, p2: DrawingPoint, color: string, width = 1.5) => {
+   490→      const a = toCoords(p1)
+   491→      const b = toCoords(p2)
+   492→      if (!a || !b) return
+   493→      ctx.strokeStyle = color
+   494→      ctx.lineWidth = width
+   495→      ctx.beginPath()
+   496→      ctx.moveTo(a.x, a.y)
+   497→      ctx.lineTo(b.x, b.y)
+   498→      ctx.stroke()
+   499→    }
+   500→
+   501→    for (const d of drawings) {
+   502→      ctx.setLineDash([])
+   503→      if (d.tool === 'trendline' && d.points.length === 2) {
+   504→        // extend as ray
+   505→        const a = toCoords(d.points[0])
+   506→        const b = toCoords(d.points[1])
+   507→        if (a && b) {
+   508→          const dx = b.x - a.x
+   509→          const dy = b.y - a.y
+   510→          const len = Math.hypot(dx, dy) || 1
+   511→          const ext = { x: b.x + (dx / len) * 2000, y: b.y + (dy / len) * 2000 }
+   512→          ctx.strokeStyle = d.color
+   513→          ctx.lineWidth = 1.5
+   514→          ctx.beginPath()
+   515→          ctx.moveTo(a.x, a.y)
+   516→          ctx.lineTo(ext.x, ext.y)
+   517→          ctx.stroke()
+   518→        }
+   519→      } else if (d.tool === 'hline' && d.points.length >= 1) {
+   520→        const a = toCoords({ time: d.points[0].time, price: d.points[0].price })
+   521→        if (a) {
+   522→          ctx.strokeStyle = d.color
+   523→          ctx.lineWidth = 1
+   524→          ctx.setLineDash([6, 4])
+   525→          ctx.beginPath()
+   526→          ctx.moveTo(0, a.y)
+   527→          ctx.lineTo(rect.width, a.y)
+   528→          ctx.stroke()
+   529→          ctx.setLineDash([])
+   530→          ctx.fillStyle = d.color
+   531→          ctx.font = '10px monospace'
+   532→          ctx.fillText(fmtPrice(d.points[0].price), 6, a.y - 4)
+   533→        }
+   534→      } else if (d.tool === 'rect' && d.points.length === 2) {
+   535→        const a = toCoords(d.points[0])
+   536→        const b = toCoords(d.points[1])
+   537→        if (a && b) {
+   538→          ctx.strokeStyle = d.color
+   539→          ctx.fillStyle = d.color + '22'
+   540→          ctx.lineWidth = 1
+   541→          ctx.beginPath()
+   542→          ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+   543→          ctx.fill()
+   544→          ctx.stroke()
+   545→        }
+   546→      } else if (d.tool === 'fib' && d.points.length === 2) {
+   547→        const a = toCoords(d.points[0])
+   548→        const b = toCoords(d.points[1])
+   549→        if (a && b) {
+   550→          const p1 = d.points[0].price
+   551→          const p2 = d.points[1].price
+   552→          const diff = p2 - p1
+   553→          const colors = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#26a69a', '#2962ff', '#787b86']
+   554→          for (let i = 0; i < FIB_LEVELS.length; i++) {
+   555→            const lvl = FIB_LEVELS[i]
+   556→            const price = p1 + diff * lvl
+   557→            const y = candleRef.current?.priceToCoordinate(price)
+   558→            if (y === null || y === undefined) continue
+   559→            ctx.strokeStyle = colors[i]
+   560→            ctx.globalAlpha = 0.85
+   561→            ctx.setLineDash([4, 4])
+   562→            ctx.lineWidth = 1
+   563→            ctx.beginPath()
+   564→            ctx.moveTo(Math.min(a.x, b.x), y)
+   565→            ctx.lineTo(Math.max(a.x, b.x) + 80, y)
+   566→            ctx.stroke()
+   567→            ctx.setLineDash([])
+   568→            ctx.globalAlpha = 1
+   569→            ctx.fillStyle = colors[i]
+   570→            ctx.font = '10px monospace'
+   571→            ctx.fillText(`${(lvl * 100).toFixed(1)}% ${fmtPrice(price)}`, Math.min(a.x, b.x) + 2, y - 4)
+   572→          }
+   573→        }
+   574→      }
+   575→    }
+   576→
+   577→    // pending preview
+   578→    const pending = pendingRef.current
+   579→    if (pending) {
+   580→      ctx.setLineDash([4, 4])
+   581→      ctx.strokeStyle = drawColor
+   582→      ctx.lineWidth = 1.5
+   583→      if (pending.tool === 'hline') {
+   584→        const a = toCoords(pending.p1)
+   585→        if (a) {
+   586→          ctx.beginPath()
+   587→          ctx.moveTo(0, a.y)
+   588→          ctx.lineTo(rect.width, a.y)
+   589→          ctx.stroke()
+   590→        }
+   591→      } else if (pending.tool === 'fib') {
+   592→        const p1 = pending.p1.price
+   593→        const p2 = pending.p2.price
+   594→        const diff = p2 - p1
+   595→        for (const lvl of FIB_LEVELS) {
+   596→          const price = p1 + diff * lvl
+   597→          const y = candleRef.current?.priceToCoordinate(price)
+   598→          if (y === null || y === undefined) continue
+   599→          ctx.beginPath()
+   600→          ctx.moveTo(pending.p1 ? toCoords(pending.p1)?.x ?? 0 : 0, y)
+   601→          ctx.lineTo(toCoords(pending.p2)?.x ?? rect.width, y)
+   602→          ctx.stroke()
+   603→        }
+   604→      } else {
+   605→        const a = toCoords(pending.p1)
+   606→        const b = toCoords(pending.p2)
+   607→        if (a && b) {
+   608→          if (pending.tool === 'rect') {
+   609→            ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+   610→          } else {
+   611→            ctx.beginPath()
+   612→            ctx.moveTo(a.x, a.y)
+   613→            ctx.lineTo(b.x, b.y)
+   614→            ctx.stroke()
+   615→          }
+   616→        }
+   617→      }
+   618→      ctx.setLineDash([])
+   619→    }
+   620→    ctx.restore()
+   621→  }, [drawings, drawColor, toCoords])
+   622→
+   623→  // redraw on relevant changes + during data updates
+   624→  useEffect(() => {
+   625→    redrawCanvas()
+   626→  }, [redrawCanvas, bars, crosshairData])
+   627→
+   628→  useEffect(() => {
+   629→    const chart = chartRef.current
+   630→    if (!chart) return
+   631→    const handler = () => redrawCanvas()
+   632→    chart.timeScale().subscribeVisibleTimeRangeChange(handler)
+   633→    const id = window.setInterval(handler, 250)
+   634→    return () => {
+   635→      try {
+   636→        chart.timeScale().unsubscribeVisibleTimeRangeChange(handler)
+   637→      } catch {}
+   638→      window.clearInterval(id)
+   639→    }
+   640→  }, [redrawCanvas])
+   641→
+   642→  // pointer handlers
+   643→  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+   644→    if (tool === 'cursor') return
+   645→    const rect = overlayRef.current!.getBoundingClientRect()
+   646→    const x = e.clientX - rect.left
+   647→    const y = e.clientY - rect.top
+   648→    const pt = fromCoords(x, y)
+   649→    if (!pt) return
+   650→
+   651→    if (tool === 'erase') {
+   652→      // find nearest drawing point within 24px
+   653→      let best: string | null = null
+   654→      let bestDist = 24
+   655→      for (const d of drawings) {
+   656→        for (const p of d.points) {
+   657→          const c = toCoords(p)
+   658→          if (!c) continue
+   659→          const dist = Math.hypot(c.x - x, c.y - y)
+   660→          if (dist < bestDist) {
+   661→            bestDist = dist
+   662→            best = d.id
+   663→          }
+   664→        }
+   665→      }
+   666→      if (best) {
+   667→        fetch(`/api/drawings?id=${best}`, { method: 'DELETE' }).then(() => {
+   668→          setDrawings((ds) => ds.filter((d) => d.id !== best))
+   669→        })
+   670→      }
+   671→      return
+   672→    }
+   673→
+   674→    if (tool === 'hline') {
+   675→      const drawing: Drawing = {
+   676→        id: `local-${Date.now()}`,
+   677→        tool: 'hline',
+   678→        points: [pt],
+   679→        color: drawColor,
+   680→      }
+   681→      setDrawings((ds) => [...ds, drawing])
+   682→      fetch('/api/drawings', {
+   683→        method: 'POST',
+   684→        headers: { 'content-type': 'application/json' },
+   685→        body: JSON.stringify({ symbol, interval, tool: 'hline', points: [pt], color: drawColor }),
+   686→      })
+   687→        .then((r) => r.json())
+   688→        .then((j) => {
+   689→          if (j.data?.id) {
+   690→            setDrawings((ds) =>
+   691→              ds.map((d) => (d.id === drawing.id ? { ...d, id: j.data.id } : d))
+   692→            )
+   693→          }
+   694→        })
+   695→      return
+   696→    }
+   697→
+   698→    pendingRef.current = { tool, p1: pt, p2: pt }
+   699→    ;(e.target as HTMLCanvasElement).setPointerCapture(e.pointerId)
+   700→  }
+   701→
+   702→  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+   703→    const pending = pendingRef.current
+   704→    if (!pending) return
+   705→    const rect = overlayRef.current!.getBoundingClientRect()
+   706→    const pt = fromCoords(e.clientX - rect.left, e.clientY - rect.top)
+   707→    if (!pt) return
+   708→    pending.p2 = pt
+   709→    redrawCanvas()
+   710→  }
+   711→
+   712→  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+   713→    const pending = pendingRef.current
+   714→    if (!pending) return
+   715→    const rect = overlayRef.current!.getBoundingClientRect()
+   716→    const pt = fromCoords(e.clientX - rect.left, e.clientY - rect.top)
+   717→    pendingRef.current = null
+   718→    if (!pt) return
+   719→    const isSame = pending.p1.time === pt.time && Math.abs(pending.p1.price - pt.price) < 1e-12
+   720→    if (pending.tool !== 'hline' && isSame) return // discard tiny drags
+   721→    const drawing: Drawing = { id: `local-${Date.now()}`, tool: pending.tool, points: [pending.p1, pt], color: drawColor }
+   722→    setDrawings((ds) => [...ds, drawing])
+   723→    fetch('/api/drawings', {
+   724→      method: 'POST',
+   725→      headers: { 'content-type': 'application/json' },
+   726→      body: JSON.stringify({ symbol, interval, tool: pending.tool, points: drawing.points, color: drawColor }),
+   727→    })
+   728→      .then((r) => r.json())
+   729→      .then((j) => {
+   730→        if (j.data?.id) {
+   731→          setDrawings((ds) => ds.map((d) => (d.id === drawing.id ? { ...d, id: j.data.id } : d)))
+   732→        }
+   733→      })
+   734→  }
+   735→
+   736→  const clearAllDrawings = () => {
+   737→    fetch(`/api/drawings?all=1&symbol=${symbol}&interval=${interval}`, { method: 'DELETE' }).then(() =>
+   738→      setDrawings([])
+   739→    )
+   740→  }
+   741→
+   742→  // last price for ticker
+   743→  const lastBar = bars.length ? bars[bars.length - 1] : null
+   744→  const prevBar = bars.length > 1 ? bars[bars.length - 2] : null
+   745→  const priceChange = lastBar && prevBar ? lastBar.close - prevBar.close : 0
+   746→  const priceChangePct = prevBar && prevBar.close !== 0 ? (priceChange / prevBar.close) * 100 : 0
+   747→
+   748→  const tools: { id: Tool; icon: React.ReactNode; label: string }[] = [
+   749→    { id: 'cursor', icon: <MousePointer2 className="h-4 w-4" />, label: t('cursor', lang) },
+   750→    { id: 'trendline', icon: <TrendingUp className="h-4 w-4" />, label: t('trendline', lang) },
+   751→    { id: 'hline', icon: <Minus className="h-4 w-4" />, label: t('hline', lang) },
+   752→    { id: 'rect', icon: <Square className="h-4 w-4" />, label: t('rect', lang) },
+   753→    { id: 'fib', icon: <Ruler className="h-4 w-4" />, label: t('fib', lang) },
+   754→    { id: 'erase', icon: <Eraser className="h-4 w-4" />, label: t('erase', lang) },
+   755→  ]
+   756→
+   757→  return (
+   758→    <div className="flex h-full flex-col gap-1.5 p-2">
+   759→      {/* header */}
+   760→      <div className="flex flex-wrap items-center gap-1.5">
+   761→        <IndicatorPicker
+   762→          open={pickerOpen}
+   763→          onOpenChange={setPickerOpen}
+   764→          currentSymbol={symbol}
+   765→          currentInterval={interval}
+   766→        />
+   767→        <button
+   768→          onClick={() => setPickerOpen(true)}
+   769→          className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-white hover:bg-primary/90"
+   770→        >
+   771→          <Layers className="h-3.5 w-3.5" />
+   772→          {t('addIndicator', lang)}
+   773→        </button>
+   774→        <div className="flex items-center gap-0.5 rounded-md bg-secondary p-0.5">
+   775→          {['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((tf) => (
+   776→            <button
+   777→              key={tf}
+   778→              onClick={() => setInterval(tf)}
+   779→              className={cn(
+   780→                'h-7 min-w-8 rounded px-1.5 text-[11px] font-medium transition-colors',
+   781→                interval === tf ? 'bg-primary text-white' : 'text-muted-foreground hover:text-foreground'
+   782→              )}
+   783→            >
+   784→              {tf}
+   785→            </button>
+   786→          ))}
+   787→        </div>
+   788→        <button
+   789→          onClick={reload}
+   790→          className="flex h-8 w-8 items-center justify-center rounded-md bg-secondary text-muted-foreground hover:text-foreground"
+   791→          aria-label="refresh"
+   792→        >
+   793→          <RefreshCw className="h-3.5 w-3.5" />
+   794→        </button>
+   795→        {source === 'demo' && (
+   796→          <span className="rounded bg-yellow-500/15 px-2 py-1 text-[10px] font-medium text-yellow-500">
+   797→            {t('demoData', lang)}
+   798→          </span>
+   799→        )}
+   800→        {source === 'binance' && (
+   801→          <span className="flex items-center gap-1 rounded bg-green-500/10 px-2 py-1 text-[10px] font-medium text-green-500">
+   802→            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-green-500" />
+   803→            {t('live', lang)}
+   804→          </span>
+   805→        )}
+   806→      </div>
+   807→
+   808→      {/* indicator chips */}
+   809→      {indicators.length > 0 && (
+   810→        <div className="flex flex-wrap items-center gap-1.5">
+   811→          {indicators.map((ind) => {
+   812→            const res = results.get(ind.uid)
+   813→            return (
+   814→              <span
+   815→                key={ind.uid}
+   816→                className="flex items-center gap-1.5 rounded-md bg-card px-2 py-1 text-[11px] font-medium"
+   817→              >
+   818→                <Activity className="h-3 w-3 text-primary" />
+   819→                {res?.ok ? res.meta.shortTitle || res.meta.title : ind.name}
+   820→                <button
+   821→                  onClick={() => removeIndicator(ind.uid)}
+   822→                  className="text-muted-foreground hover:text-destructive"
+   823→                  aria-label={t('removeIndicator', lang)}
+   824→                >
+   825→                  <X className="h-3 w-3" />
+   826→                </button>
+   827→              </span>
+   828→            )
+   829→          })}
+   830→        </div>
+   831→      )}
+   832→
+   833→      {/* symbol row */}
+   834→      <div className="flex items-center gap-3 rounded-lg bg-card px-3 py-2">
+   835→        <span className="text-sm font-bold tracking-wide" dir="ltr">
+   836→          {symbol.replace('USDT', '/USDT')}
+   837→        </span>
+   838→        {lastBar && (
+   839→          <>
+   840→            <span
+   841→              className="text-lg font-bold tabular-nums" dir="ltr"
+   842→              style={{ color: priceChange >= 0 ? '#26a69a' : '#f23645' }}
+   843→            >
+   844→              {fmtPrice(lastBar.close)}
+   845→            </span>
+   846→            <span
+   847→              className="text-xs font-medium tabular-nums" dir="ltr"
+   848→              style={{ color: priceChange >= 0 ? '#26a69a' : '#f23645' }}
+   849→            >
+   850→              {priceChange >= 0 ? '+' : ''}
+   851→              {fmtPrice(priceChange)} ({priceChangePct >= 0 ? '+' : ''}
+   852→              {priceChangePct.toFixed(2)}%)
+   853→            </span>
+   854→            <span className="hidden text-[11px] text-muted-foreground sm:inline" dir="ltr">
+   855→              H {fmtPrice(lastBar.high)} · L {fmtPrice(lastBar.low)} · V {fmtCompact(lastBar.volume)}
+   856→            </span>
+   857→          </>
+   858→        )}
+   859→        {legendValues.map((lv) => (
+   860→          <span key={lv.uid} className="hidden text-[11px] text-muted-foreground md:inline" dir="ltr">
+   861→            {lv.name}: {lv.values.filter((v) => v !== null).join(' / ')}
+   862→          </span>
+   863→        ))}
+   864→      </div>
+   865→
+   866→      {/* chart area with toolbar */}
+   867→      <div className="relative flex min-h-0 flex-1 gap-1">
+   868→        {/* drawing toolbar */}
+   869→        <div className="flex flex-col gap-1 rounded-lg bg-card p-1">
+   870→          {tools.map((tl) => (
+   871→            <button
+   872→              key={tl.id}
+   873→              title={tl.label}
+   874→              onClick={() => setTool(tl.id)}
+   875→              className={cn(
+   876→                'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+   877→                tool === tl.id
+   878→                  ? 'bg-primary text-white'
+   879→                  : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+   880→              )}
+   881→            >
+   882→              {tl.icon}
+   883→            </button>
+   884→          ))}
+   885→          <div className="my-0.5 h-px bg-border" />
+   886→          {drawColor !== undefined && (
+   887→            <div className="flex flex-col items-center gap-1 py-0.5">
+   888→              {DRAW_COLORS.map((c) => (
+   889→                <button
+   890→                  key={c}
+   891→                  onClick={() => setDrawColor(c)}
+   892→                  className={cn(
+   893→                    'h-3.5 w-3.5 rounded-full border',
+   894→                    drawColor === c ? 'border-white scale-110' : 'border-transparent'
+   895→                  )}
+   896→                  style={{ backgroundColor: c }}
+   897→                  aria-label={`color ${c}`}
+   898→                />
+   899→              ))}
+   900→            </div>
+   901→          )}
+   902→          <div className="my-0.5 h-px bg-border" />
+   903→          <button
+   904→            title={t('clearDrawings', lang)}
+   905→            onClick={clearAllDrawings}
+   906→            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-destructive"
+   907→          >
+   908→            <Trash2 className="h-4 w-4" />
+   909→          </button>
+   910→        </div>
+   911→
+   912→        {/* chart container */}
+   913→        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg bg-card">
+   914→          <div ref={containerRef} className="absolute inset-0" />
+   915→          <canvas
+   916→            ref={overlayRef}
+   917→            className={cn(
+   918→              'absolute inset-0 h-full w-full touch-none',
+   919→              tool === 'cursor' ? 'pointer-events-none' : 'cursor-crosshair'
+   920→            )}
+   921→            onPointerDown={onPointerDown}
+   922→            onPointerMove={onPointerMove}
+   923→            onPointerUp={onPointerUp}
+   924→          />
+   925→          {/* legend */}
+   926→          <div className="pointer-events-none absolute start-2 top-2 z-10 flex flex-col gap-0.5">
+   927→            {crosshairData && (
+   928→              <div className="flex gap-2 rounded bg-black/60 px-2 py-1 text-[10px] tabular-nums text-muted-foreground backdrop-blur-sm" dir="ltr">
+   929→                <span>O <span className="text-foreground">{fmtPrice(crosshairData.o)}</span></span>
+   930→                <span>H <span className="text-foreground">{fmtPrice(crosshairData.h)}</span></span>
+   931→                <span>L <span className="text-foreground">{fmtPrice(crosshairData.l)}</span></span>
+   932→                <span>C <span className="text-foreground">{fmtPrice(crosshairData.c)}</span></span>
+   933→              </div>
+   934→            )}
+   935→          </div>
+   936→          {bars.length === 0 && source === 'loading' && (
+   937→            <div className="absolute inset-0 flex items-center justify-center">
+   938→              <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
+   939→            </div>
+   940→          )}
+   941→        </div>
+   942→      </div>
+   943→    </div>
+   944→  )
+   945→}
+   946→

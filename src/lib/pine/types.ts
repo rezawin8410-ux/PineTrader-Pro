@@ -173,6 +173,10 @@ export interface StrategyReport {
   worstTradePct: number
   longTrades: number
   shortTrades: number
+  sharpe: number
+  buyHoldPct: number
+  exposurePct: number
+  commissionPaid: number
   equityCurve: number[] // per bar
   trades: TradeRecord[]
   openPosition: {
@@ -182,6 +186,13 @@ export interface StrategyReport {
     entryIndex: number
     unrealizedPct: number
   } | null
+}
+
+export interface DebugVar {
+  name: string
+  isVar: boolean
+  last: PineValue
+  series: (number | null)[] // numeric projection of the last 400 bars
 }
 
 export interface RunResult {
@@ -199,7 +210,18 @@ export interface RunResult {
   inputs: InputDesc[]
   firedAlerts: { message: string; index: number }[]
   strategy?: StrategyReport
+  debugVars?: DebugVar[]
   runtimeMs: number
+}
+
+export type PositionMode = 'percent' | 'fixed' | 'risk'
+
+export interface BacktestSettings {
+  commissionPct: number
+  slippagePct: number
+  positionMode: PositionMode
+  positionValue: number // percent of equity | fixed USD | risk percent
+  initialCapital: number
 }
 
 // Structural API of the runtime exposed to builtins

@@ -1,0 +1,1189 @@
+     1→// Pine Script engine — builtin functions (ta.*, math.*, str.*, color.*, input.*, strategy.*)
+     2→// All ta.* functions are incremental: they keep per-call-site state and receive
+     3→// one scalar value per bar, exactly like Pine's bar-by-bar execution model.
+     4→
+     5→import {
+     6→  BuiltinCtx,
+     7→  BuiltinFn,
+     8→  PineValue,
+     9→  PineColor,
+    10→  hexToColor,
+    11→  colorToCss,
+    12→  isColor,
+    13→  toColor,
+    14→  PlotHandle,
+    15→  InputDesc,
+    16→  InputKind,
+    17→} from './types'
+    18→
+    19→// ---------- helpers ----------
+    20→
+    21→function na(v: PineValue | undefined): boolean {
+    22→  return v === null || v === undefined
+    23→}
+    24→
+    25→function numVal(v: PineValue): number | null {
+    26→  if (na(v)) return null
+    27→  if (typeof v === 'number') return v
+    28→  if (typeof v === 'boolean') return v ? 1 : 0
+    29→  return null
+    30→}
+    31→
+    32→function pushWindow(w: number[], v: number | null, len: number, sumRef?: { sum: number }) {
+    33→  if (len <= 0) return
+    34→  if (v !== null) {
+    35→    w.push(v)
+    36→    if (sumRef) sumRef.sum += v
+    37→  } else {
+    38→    w.push(NaN)
+    39→  }
+    40→  if (w.length > len) {
+    41→    const out = w.shift()
+    42→    if (sumRef && out !== undefined && !isNaN(out)) sumRef.sum -= out
+    43→  }
+    44→}
+    45→
+    46→function windowMean(w: number[]): number | null {
+    47→  if (w.length === 0 || w.some((x) => isNaN(x))) return null
+    48→  let s = 0
+    49→  for (const x of w) s += x
+    50→  return s / w.length
+    51→}
+    52→
+    53→function windowHas(w: number[], len: number): boolean {
+    54→  return w.length >= len && !w.some((x) => isNaN(x))
+    55→}
+    56→
+    57→// ---------- ta.* ----------
+    58→
+    59→function taSma(ctx: BuiltinCtx): PineValue {
+    60→  const src = ctx.num(0)
+    61→  const len = ctx.int(1, undefined, 14) ?? 14
+    62→  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+    63→  const d = ctx.state.data as { win: number[] }
+    64→  if (src === null) return null
+    65→  pushWindow(d.win, src, len)
+    66→  if (d.win.length < len) return null
+    67→  return windowMean(d.win)
+    68→}
+    69→
+    70→function taEma(ctx: BuiltinCtx): PineValue {
+    71→  const src = ctx.num(0)
+    72→  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+    73→  if (!ctx.state.data) ctx.state.data = { prev: null as number | null }
+    74→  const d = ctx.state.data as { prev: number | null }
+    75→  if (src === null) return d.prev
+    76→  const alpha = 2 / (len + 1)
+    77→  if (d.prev === null) d.prev = src
+    78→  else d.prev = alpha * src + (1 - alpha) * d.prev
+    79→  return d.prev
+    80→}
+    81→
+    82→function taRma(ctx: BuiltinCtx): PineValue {
+    83→  const src = ctx.num(0)
+    84→  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+    85→  if (!ctx.state.data) ctx.state.data = { prev: null as number | null }
+    86→  const d = ctx.state.data as { prev: number | null }
+    87→  if (src === null) return d.prev
+    88→  const alpha = 1 / len
+    89→  if (d.prev === null) d.prev = src
+    90→  else d.prev = alpha * src + (1 - alpha) * d.prev
+    91→  return d.prev
+    92→}
+    93→
+    94→function taWma(ctx: BuiltinCtx): PineValue {
+    95→  const src = ctx.num(0)
+    96→  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+    97→  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+    98→  const d = ctx.state.data as { win: number[] }
+    99→  if (src === null) return null
+   100→  pushWindow(d.win, src, len)
+   101→  if (d.win.length < len || d.win.some((x) => isNaN(x))) return null
+   102→  let denom = 0
+   103→  let numer = 0
+   104→  for (let k = 0; k < len; k++) {
+   105→    const w = k + 1
+   106→    denom += w
+   107→    numer += d.win[k] * w
+   108→  }
+   109→  return numer / denom
+   110→}
+   111→
+   112→function taHma(ctx: BuiltinCtx): PineValue {
+   113→  const src = ctx.num(0)
+   114→  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+   115→  if (!ctx.state.data) {
+   116→    ctx.state.data = {
+   117→      half: [] as number[],
+   118→      full: [] as number[],
+   119→      diffWin: [] as number[],
+   120→    }
+   121→  }
+   122→  const d = ctx.state.data as { half: number[]; full: number[]; diffWin: number[] }
+   123→  if (src === null) return null
+   124→  pushWindow(d.half, src, Math.max(1, Math.round(len / 2)))
+   125→  pushWindow(d.full, src, len)
+   126→  if (!windowHas(d.half, Math.max(1, Math.round(len / 2))) || !windowHas(d.full, len)) return null
+   127→  const whalf = windowMean(d.half)!
+   128→  const wfull = windowMean(d.full)!
+   129→  const diff = 2 * whalf - wfull
+   130→  pushWindow(d.diffWin, diff, Math.max(1, Math.round(Math.sqrt(len))))
+   131→  if (!windowHas(d.diffWin, Math.max(1, Math.round(Math.sqrt(len))))) return null
+   132→  // wma of diff window
+   133→  const n = d.diffWin.length
+   134→  let denom = 0
+   135→  let numer = 0
+   136→  for (let k = 0; k < n; k++) {
+   137→    denom += k + 1
+   138→    numer += d.diffWin[k] * (k + 1)
+   139→  }
+   140→  return numer / denom
+   141→}
+   142→
+   143→function taVwma(ctx: BuiltinCtx): PineValue {
+   144→  const src = ctx.num(0)
+   145→  const vol = ctx.num(1, undefined, ctx.rt.bar.volume)
+   146→  const len = Math.max(1, ctx.int(2, undefined, 20) ?? 20)
+   147→  if (!ctx.state.data) ctx.state.data = { pv: [] as number[], v: [] as number[] }
+   148→  const d = ctx.state.data as { pv: number[]; v: number[] }
+   149→  if (src === null || vol === null) return null
+   150→  pushWindow(d.pv, src * vol, len)
+   151→  pushWindow(d.v, vol, len)
+   152→  if (!windowHas(d.pv, len) || !windowHas(d.v, len)) return null
+   153→  let spv = 0
+   154→  let sv = 0
+   155→  for (let k = 0; k < len; k++) {
+   156→    spv += d.pv[k]
+   157→    sv += d.v[k]
+   158→  }
+   159→  return sv === 0 ? null : spv / sv
+   160→}
+   161→
+   162→function taRsi(ctx: BuiltinCtx): PineValue {
+   163→  const src = ctx.num(0)
+   164→  const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+   165→  if (!ctx.state.data)
+   166→    ctx.state.data = {
+   167→      prev: null as number | null,
+   168→      avgGain: null as number | null,
+   169→      avgLoss: null as number | null,
+   170→      prevSrc: null as number | null,
+   171→      count: 0,
+   172→      gains: [] as number[],
+   173→      losses: [] as number[],
+   174→    }
+   175→  const d = ctx.state.data as {
+   176→    prev: number | null
+   177→    avgGain: number | null
+   178→    avgLoss: number | null
+   179→    prevSrc: number | null
+   180→    count: number
+   181→    gains: number[]
+   182→    losses: number[]
+   183→  }
+   184→  if (src === null) return d.prev
+   185→  if (d.prevSrc !== null) {
+   186→    const change = src - d.prevSrc
+   187→    const gain = Math.max(0, change)
+   188→    const loss = Math.max(0, -change)
+   189→    if (d.avgGain === null) {
+   190→      d.gains.push(gain)
+   191→      d.losses.push(loss)
+   192→      d.count++
+   193→      if (d.count >= len) {
+   194→        d.avgGain = d.gains.reduce((a, b) => a + b, 0) / len
+   195→        d.avgLoss = d.losses.reduce((a, b) => a + b, 0) / len
+   196→      }
+   197→    } else {
+   198→      const alpha = 1 / len
+   199→      if (d.avgGain !== null && d.avgLoss !== null) {
+   200→        d.avgGain = alpha * gain + (1 - alpha) * d.avgGain
+   201→        d.avgLoss = alpha * loss + (1 - alpha) * d.avgLoss
+   202→      }
+   203→    }
+   204→    if (d.avgGain !== null && d.avgLoss !== null) {
+   205→      const ag = d.avgGain
+   206→      const al = d.avgLoss
+   207→      if (al === 0) {
+   208→        d.prev = ag === 0 ? 50 : 100
+   209→      } else {
+   210→        const rs = ag / al
+   211→        d.prev = 100 - 100 / (1 + rs)
+   212→      }
+   213→    }
+   214→  }
+   215→  d.prevSrc = src
+   216→  return d.prev
+   217→}
+   218→
+   219→function taMacd(ctx: BuiltinCtx): PineValue {
+   220→  const src = ctx.num(0)
+   221→  const fast = Math.max(1, ctx.int(1, undefined, 12) ?? 12)
+   222→  const slow = Math.max(1, ctx.int(2, undefined, 26) ?? 26)
+   223→  const sig = Math.max(1, ctx.int(3, undefined, 9) ?? 9)
+   224→  if (!ctx.state.data)
+   225→    ctx.state.data = {
+   226→      fast: null as number | null,
+   227→      slow: null as number | null,
+   228→      signal: null as number | null,
+   229→      sigCount: 0,
+   230→    }
+   231→  const d = ctx.state.data as {
+   232→    fast: number | null
+   233→    slow: number | null
+   234→    signal: number | null
+   235→    sigCount: number
+   236→  }
+   237→  if (src === null) return null
+   238→  const aF = 2 / (fast + 1)
+   239→  const aS = 2 / (slow + 1)
+   240→  const aSig = 2 / (sig + 1)
+   241→  d.fast = d.fast === null ? src : aF * src + (1 - aF) * d.fast
+   242→  d.slow = d.slow === null ? src : aS * src + (1 - aS) * d.slow
+   243→  const macdLine = d.fast - d.slow
+   244→  d.signal = d.signal === null ? macdLine : aSig * macdLine + (1 - aSig) * d.signal
+   245→  d.sigCount++
+   246→  const hist = macdLine - d.signal
+   247→  return [macdLine, d.signal, hist]
+   248→}
+   249→
+   250→function taStoch(ctx: BuiltinCtx): PineValue {
+   251→  const close = ctx.num(0)
+   252→  const high = ctx.num(1)
+   253→  const low = ctx.num(2)
+   254→  const len = Math.max(1, ctx.int(3, undefined, 14) ?? 14)
+   255→  if (!ctx.state.data)
+   256→    ctx.state.data = { highs: [] as number[], lows: [] as number[] }
+   257→  const d = ctx.state.data as { highs: number[]; lows: number[] }
+   258→  if (close === null || high === null || low === null) return null
+   259→  pushWindow(d.highs, high, len)
+   260→  pushWindow(d.lows, low, len)
+   261→  if (!windowHas(d.highs, len) || !windowHas(d.lows, len)) return null
+   262→  const hh = Math.max(...d.highs)
+   263→  const ll = Math.min(...d.lows)
+   264→  if (hh === ll) return 50
+   265→  return ((close - ll) / (hh - ll)) * 100
+   266→}
+   267→
+   268→function trueRange(rt: BuiltinCtx['rt']): number {
+   269→  const b = rt.bar
+   270→  if (rt.i === 0) return b.high - b.low
+   271→  const pc = rt.bars[rt.i - 1].close
+   272→  return Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc))
+   273→}
+   274→
+   275→function taAtr(ctx: BuiltinCtx): PineValue {
+   276→  const len = Math.max(1, ctx.int(0, undefined, 14) ?? 14)
+   277→  if (!ctx.state.data) ctx.state.data = { prev: null as number | null }
+   278→  const d = ctx.state.data as { prev: number | null }
+   279→  const tr = trueRange(ctx.rt)
+   280→  const alpha = 1 / len
+   281→  if (d.prev === null) d.prev = tr
+   282→  else d.prev = alpha * tr + (1 - alpha) * d.prev
+   283→  return d.prev
+   284→}
+   285→
+   286→function taTr(ctx: BuiltinCtx): PineValue {
+   287→  const handleNa = ctx.bool(0, undefined, false)
+   288→  const tr = trueRange(ctx.rt)
+   289→  if (!handleNa && ctx.rt.i === 0) return null
+   290→  return tr
+   291→}
+   292→
+   293→function taStdev(ctx: BuiltinCtx): PineValue {
+   294→  const src = ctx.num(0)
+   295→  const len = Math.max(1, ctx.int(1, undefined, 20) ?? 20)
+   296→  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+   297→  const d = ctx.state.data as { win: number[] }
+   298→  if (src === null) return null
+   299→  pushWindow(d.win, src, len)
+   300→  if (!windowHas(d.win, len)) return null
+   301→  const mean = windowMean(d.win)!
+   302→  let sq = 0
+   303→  for (const x of d.win) sq += (x - mean) * (x - mean)
+   304→  return Math.sqrt(sq / len)
+   305→}
+   306→
+   307→function taBb(ctx: BuiltinCtx): PineValue {
+   308→  const src = ctx.num(0)
+   309→  const len = Math.max(1, ctx.int(1, undefined, 20) ?? 20)
+   310→  const mult = ctx.num(2, undefined, 2) ?? 2
+   311→  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+   312→  const d = ctx.state.data as { win: number[] }
+   313→  if (src === null) return null
+   314→  pushWindow(d.win, src, len)
+   315→  if (!windowHas(d.win, len)) return null
+   316→  const mean = windowMean(d.win)!
+   317→  let sq = 0
+   318→  for (const x of d.win) sq += (x - mean) * (x - mean)
+   319→  const sd = Math.sqrt(sq / len)
+   320→  return [mean, mean + mult * sd, mean - mult * sd]
+   321→}
+   322→
+   323→function taSupertrend(ctx: BuiltinCtx): PineValue {
+   324→  const factor = ctx.num(0, undefined, 3) ?? 3
+   325→  const len = Math.max(1, ctx.int(1, undefined, 10) ?? 10)
+   326→  const rt = ctx.rt
+   327→  if (!ctx.state.data)
+   328→    ctx.state.data = {
+   329→      atrPrev: null as number | null,
+   330→      prevLower: null as number | null,
+   331→      prevUpper: null as number | null,
+   332→      prevST: null as number | null,
+   333→      prevDir: null as number | null,
+   334→    }
+   335→  const d = ctx.state.data as {
+   336→    atrPrev: number | null
+   337→    prevLower: number | null
+   338→    prevUpper: number | null
+   339→    prevST: number | null
+   340→    prevDir: number | null
+   341→  }
+   342→  const b = rt.bar
+   343→  const alpha = 1 / len
+   344→  const tr = trueRange(rt)
+   345→  d.atrPrev = d.atrPrev === null ? tr : alpha * tr + (1 - alpha) * d.atrPrev
+   346→  const atr = d.atrPrev
+   347→  const src = (b.high + b.low) / 2
+   348→  let upperBand = src + factor * atr
+   349→  let lowerBand = src - factor * atr
+   350→  const prevClose = rt.i > 0 ? rt.bars[rt.i - 1].close : b.close
+   351→  if (d.prevLower !== null) {
+   352→    lowerBand = lowerBand > d.prevLower || prevClose < d.prevLower ? lowerBand : d.prevLower
+   353→  }
+   354→  if (d.prevUpper !== null) {
+   355→    upperBand = upperBand < d.prevUpper || prevClose > d.prevUpper ? upperBand : d.prevUpper
+   356→  }
+   357→  let dir: number
+   358→  if (d.prevST === null || d.prevDir === null) {
+   359→    dir = -1
+   360→  } else if (d.prevST === d.prevUpper) {
+   361→    dir = b.close > upperBand ? -1 : 1
+   362→  } else {
+   363→    dir = b.close < lowerBand ? 1 : -1
+   364→  }
+   365→  const st = dir === -1 ? lowerBand : upperBand
+   366→  d.prevLower = lowerBand
+   367→  d.prevUpper = upperBand
+   368→  d.prevST = st
+   369→  d.prevDir = dir
+   370→  return [st, dir]
+   371→}
+   372→
+   373→function crossState(ctx: BuiltinCtx): { prevA: number | null; prevB: number | null } {
+   374→  if (!ctx.state.data) ctx.state.data = { prevA: null, prevB: null }
+   375→  return ctx.state.data as { prevA: number | null; prevB: number | null }
+   376→}
+   377→
+   378→function taCrossover(ctx: BuiltinCtx): PineValue {
+   379→  const a = ctx.num(0)
+   380→  const b = ctx.num(1)
+   381→  const d = crossState(ctx)
+   382→  const res =
+   383→    a !== null && b !== null && d.prevA !== null && d.prevB !== null && a > b && d.prevA <= d.prevB
+   384→  d.prevA = a
+   385→  d.prevB = b
+   386→  return res
+   387→}
+   388→
+   389→function taCrossunder(ctx: BuiltinCtx): PineValue {
+   390→  const a = ctx.num(0)
+   391→  const b = ctx.num(1)
+   392→  const d = crossState(ctx)
+   393→  const res =
+   394→    a !== null && b !== null && d.prevA !== null && d.prevB !== null && a < b && d.prevA >= d.prevB
+   395→  d.prevA = a
+   396→  d.prevB = b
+   397→  return res
+   398→}
+   399→
+   400→function taCross(ctx: BuiltinCtx): PineValue {
+   401→  const a = ctx.num(0)
+   402→  const b = ctx.num(1)
+   403→  const d = crossState(ctx)
+   404→  const res =
+   405→    a !== null &&
+   406→    b !== null &&
+   407→    d.prevA !== null &&
+   408→    d.prevB !== null &&
+   409→    ((a > b && d.prevA <= d.prevB) || (a < b && d.prevA >= d.prevB))
+   410→  d.prevA = a
+   411→  d.prevB = b
+   412→  return res
+   413→}
+   414→
+   415→function windowFn(kind: 'max' | 'min'): BuiltinFn {
+   416→  return (ctx: BuiltinCtx) => {
+   417→    const src = ctx.num(0)
+   418→    const len = Math.max(1, ctx.int(1, undefined, 14) ?? 14)
+   419→    if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+   420→    const d = ctx.state.data as { win: number[] }
+   421→    if (src === null) return null
+   422→    pushWindow(d.win, src, len)
+   423→    if (!windowHas(d.win, len)) return null
+   424→    return kind === 'max' ? Math.max(...d.win) : Math.min(...d.win)
+   425→  }
+   426→}
+   427→
+   428→function taChange(ctx: BuiltinCtx): PineValue {
+   429→  const src = ctx.num(0)
+   430→  const len = Math.max(1, ctx.int(1, undefined, 1) ?? 1)
+   431→  if (!ctx.state.data) ctx.state.data = { buf: [] as number[] }
+   432→  const d = ctx.state.data as { buf: number[] }
+   433→  pushWindow(d.buf, src, len + 1)
+   434→  if (d.buf.length < len + 1 || d.buf.some((x) => isNaN(x))) return null
+   435→  return d.buf[d.buf.length - 1] - d.buf[d.buf.length - 1 - len]
+   436→}
+   437→
+   438→function taCum(ctx: BuiltinCtx): PineValue {
+   439→  const src = ctx.num(0)
+   440→  if (!ctx.state.data) ctx.state.data = { sum: 0 }
+   441→  const d = ctx.state.data as { sum: number }
+   442→  if (src !== null) d.sum += src
+   443→  return d.sum
+   444→}
+   445→
+   446→function taVwap(ctx: BuiltinCtx): PineValue {
+   447→  const b = ctx.rt.bar
+   448→  if (!ctx.state.data) ctx.state.data = { pv: 0, v: 0 }
+   449→  const d = ctx.state.data as { pv: number; v: number }
+   450→  const tp = (b.high + b.low + b.close) / 3
+   451→  const vol = b.volume || 1
+   452→  d.pv += tp * vol
+   453→  d.v += vol
+   454→  return d.v > 0 ? d.pv / d.v : null
+   455→}
+   456→
+   457→function taBarssince(ctx: BuiltinCtx): PineValue {
+   458→  const cond = ctx.bool(0)
+   459→  if (!ctx.state.data) ctx.state.data = { count: null as number | null }
+   460→  const d = ctx.state.data as { count: number | null }
+   461→  if (cond) d.count = 0
+   462→  else if (d.count !== null) d.count++
+   463→  return d.count
+   464→}
+   465→
+   466→function taValuewhen(ctx: BuiltinCtx): PineValue {
+   467→  const cond = ctx.bool(0)
+   468→  const src = ctx.raw(1)
+   469→  const occ = ctx.int(2, undefined, 0) ?? 0
+   470→  if (!ctx.state.data) ctx.state.data = { values: [] as PineValue[] }
+   471→  const d = ctx.state.data as { values: PineValue[] }
+   472→  if (cond) d.values.push(src)
+   473→  if (d.values.length > occ + 1) return d.values[d.values.length - 1 - occ]
+   474→  return null
+   475→}
+   476→
+   477→function trendFn(dir: 1 | -1): BuiltinFn {
+   478→  return (ctx: BuiltinCtx) => {
+   479→    const src = ctx.num(0)
+   480→    const len = Math.max(1, ctx.int(1, undefined, 5) ?? 5)
+   481→    if (!ctx.state.data) ctx.state.data = { buf: [] as number[] }
+   482→    const d = ctx.state.data as { buf: number[] }
+   483→    if (src === null) return false
+   484→    pushWindow(d.buf, src, len + 1)
+   485→    if (d.buf.length < len + 1 || d.buf.some((x) => isNaN(x))) return false
+   486→    for (let k = d.buf.length - 1; k > d.buf.length - 1 - len; k--) {
+   487→      if (dir === 1 ? d.buf[k] <= d.buf[k - 1] : d.buf[k] >= d.buf[k - 1]) return false
+   488→    }
+   489→    return true
+   490→  }
+   491→}
+   492→
+   493→function taLinreg(ctx: BuiltinCtx): PineValue {
+   494→  const src = ctx.num(0)
+   495→  const len = Math.max(1, ctx.int(1, undefined, 20) ?? 20)
+   496→  const offset = ctx.int(2, undefined, 0) ?? 0
+   497→  if (!ctx.state.data) ctx.state.data = { win: [] as number[] }
+   498→  const d = ctx.state.data as { win: number[] }
+   499→  if (src === null) return null
+   500→  pushWindow(d.win, src, len)
+   501→  if (!windowHas(d.win, len)) return null
+   502→  const n = len
+   503→  let sumX = 0
+   504→  let sumY = 0
+   505→  let sumXY = 0
+   506→  let sumXX = 0
+   507→  for (let k = 0; k < n; k++) {
+   508→    const x = k
+   509→    const y = d.win[k]
+   510→    sumX += x
+   511→    sumY += y
+   512→    sumXY += x * y
+   513→    sumXX += x * x
+   514→  }
+   515→  const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX)
+   516→  const intercept = (sumY - slope * sumX) / n
+   517→  return intercept + slope * (n - 1 + offset)
+   518→}
+   519→
+   520→function taObv(ctx: BuiltinCtx): PineValue {
+   521→  if (!ctx.state.data) ctx.state.data = { sum: 0, prevClose: null as number | null }
+   522→  const d = ctx.state.data as { sum: number; prevClose: number | null }
+   523→  const b = ctx.rt.bar
+   524→  if (d.prevClose !== null && b.volume) {
+   525→    if (b.close > d.prevClose) d.sum += b.volume
+   526→    else if (b.close < d.prevClose) d.sum -= b.volume
+   527→  }
+   528→  d.prevClose = b.close
+   529→  return d.sum
+   530→}
+   531→
+   532→function taFixnan(ctx: BuiltinCtx): PineValue {
+   533→  const src = ctx.raw(0)
+   534→  if (!ctx.state.data) ctx.state.data = { last: null as PineValue }
+   535→  const d = ctx.state.data as { last: PineValue }
+   536→  if (src !== null) d.last = src
+   537→  return d.last
+   538→}
+   539→
+   540→// ---------- math.* ----------
+   541→
+   542→const M = Math
+   543→
+   544→function mathN(ctx: BuiltinCtx, pos: number, def?: number | null): number | null {
+   545→  const v = ctx.num(pos, undefined, def)
+   546→  return v
+   547→}
+   548→
+   549→const NS_MATH: Record<string, BuiltinFn> = {
+   550→  abs: (c) => {
+   551→    const v = mathN(c, 0)
+   552→    return v === null ? null : M.abs(v)
+   553→  },
+   554→  max: (c) => {
+   555→    let best: number | null = null
+   556→    for (let k = 0; k < Math.max(c.args.length, 1); k++) {
+   557→      const v = mathN(c, k)
+   558→      if (v !== null && (best === null || v > best)) best = v
+   559→    }
+   560→    return best
+   561→  },
+   562→  min: (c) => {
+   563→    let best: number | null = null
+   564→    for (let k = 0; k < Math.max(c.args.length, 1); k++) {
+   565→      const v = mathN(c, k)
+   566→      if (v !== null && (best === null || v < best)) best = v
+   567→    }
+   568→    return best
+   569→  },
+   570→  pow: (c) => {
+   571→    const a = mathN(c, 0)
+   572→    const b = mathN(c, 1)
+   573→    return a === null || b === null ? null : M.pow(a, b)
+   574→  },
+   575→  sqrt: (c) => {
+   576→    const v = mathN(c, 0)
+   577→    return v === null || v < 0 ? null : M.sqrt(v)
+   578→  },
+   579→  round: (c) => {
+   580→    const v = mathN(c, 0)
+   581→    if (v === null) return null
+   582→    const p = mathN(c, 1, 0)
+   583→    const f = M.pow(10, p ?? 0)
+   584→    return M.round(v * f) / f
+   585→  },
+   586→  floor: (c) => {
+   587→    const v = mathN(c, 0)
+   588→    return v === null ? null : M.floor(v)
+   589→  },
+   590→  ceil: (c) => {
+   591→    const v = mathN(c, 0)
+   592→    return v === null ? null : M.ceil(v)
+   593→  },
+   594→  log: (c) => {
+   595→    const v = mathN(c, 0)
+   596→    return v === null || v <= 0 ? null : M.log(v)
+   597→  },
+   598→  log10: (c) => {
+   599→    const v = mathN(c, 0)
+   600→    return v === null || v <= 0 ? null : M.log10(v)
+   601→  },
+   602→  exp: (c) => {
+   603→    const v = mathN(c, 0)
+   604→    return v === null ? null : M.exp(v)
+   605→  },
+   606→  sign: (c) => {
+   607→    const v = mathN(c, 0)
+   608→    return v === null ? null : M.sign(v)
+   609→  },
+   610→  avg: (c) => {
+   611→    let s = 0
+   612→    let n = 0
+   613→    for (let k = 0; k < c.args.length; k++) {
+   614→      const v = mathN(c, k)
+   615→      if (v !== null) {
+   616→        s += v
+   617→        n++
+   618→      }
+   619→    }
+   620→    return n === 0 ? null : s / n
+   621→  },
+   622→  sum: (c) => {
+   623→    let s = 0
+   624→    for (let k = 0; k < c.args.length; k++) {
+   625→      const v = mathN(c, k)
+   626→      if (v !== null) s += v
+   627→    }
+   628→    return s
+   629→  },
+   630→  todegrees: (c) => {
+   631→    const v = mathN(c, 0)
+   632→    return v === null ? null : (v * 180) / M.PI
+   633→  },
+   634→  toradians: (c) => {
+   635→    const v = mathN(c, 0)
+   636→    return v === null ? null : (v * M.PI) / 180
+   637→  },
+   638→  random: () => M.random(),
+   639→}
+   640→
+   641→// ---------- str.* ----------
+   642→
+   643→function fmtNum(v: number, format?: string | null): string {
+   644→  if (format && format.includes('#.##')) {
+   645→    const decimals = (format.split('.')[1] || '').replace(/#+$/, '').length
+   646→    return v.toFixed(decimals)
+   647→  }
+   648→  return String(v)
+   649→}
+   650→
+   651→const NS_STR: Record<string, BuiltinFn> = {
+   652→  tostring: (c) => {
+   653→    const v = c.raw(0)
+   654→    const format = c.raw(1) as string | null
+   655→    if (na(v)) return 'NaN'
+   656→    if (typeof v === 'number') return fmtNum(v, format)
+   657→    if (typeof v === 'boolean') return v ? 'true' : 'false'
+   658→    if (isColor(v)) {
+   659→      return `#${[v.r, v.g, v.b].map((x) => x.toString(16).padStart(2, '0')).join('')}`
+   660→    }
+   661→    return String(v)
+   662→  },
+   663→  tonumber: (c) => {
+   664→    const v = c.str(0)
+   665→    if (v === null) return null
+   666→    const n = parseFloat(v)
+   667→    return isNaN(n) ? null : n
+   668→  },
+   669→  length: (c) => {
+   670→    const v = c.str(0)
+   671→    return v === null ? null : v.length
+   672→  },
+   673→  contains: (c) => {
+   674→    const s = c.str(0)
+   675→    const sub = c.str(1)
+   676→    return s !== null && sub !== null ? s.includes(sub) : false
+   677→  },
+   678→  upper: (c) => c.str(0)?.toUpperCase() ?? null,
+   679→  lower: (c) => c.str(0)?.toLowerCase() ?? null,
+   680→  concat: (c) => {
+   681→    let out = ''
+   682→    for (let k = 0; k < c.args.length; k++) {
+   683→      const v = c.raw(k)
+   684→      if (!na(v)) out += typeof v === 'number' ? fmtNum(v) : String(v)
+   685→    }
+   686→    return out
+   687→  },
+   688→}
+   689→
+   690→// ---------- color.* ----------
+   691→
+   692→function colorArgs(c: BuiltinCtx): { r: number; g: number; b: number; a: number } {
+   693→  const v = c.raw(0)
+   694→  const col = toColor(v)
+   695→  // Pine transparency: 0 = fully opaque, 100 = fully transparent
+   696→  const t = c.num(1, undefined, (1 - col.a) * 100) ?? 0
+   697→  return { r: col.r, g: col.g, b: col.b, a: Math.max(0, Math.min(100, 100 - t)) / 100 }
+   698→}
+   699→
+   700→const NS_COLOR: Record<string, BuiltinFn> = {
+   701→  new: (c) => {
+   702→    const { r, g, b, a } = colorArgs(c)
+   703→    return { r, g, b, a }
+   704→  },
+   705→  rgb: (c) => {
+   706→    const r = c.num(0, undefined, 0) ?? 0
+   707→    const g = c.num(1, undefined, 0) ?? 0
+   708→    const b = c.num(2, undefined, 0) ?? 0
+   709→    const t = c.num(3, undefined, 0) ?? 0
+   710→    return {
+   711→      r: M.max(0, M.min(255, r)),
+   712→      g: M.max(0, M.min(255, g)),
+   713→      b: M.max(0, M.min(255, b)),
+   714→      a: (100 - M.max(0, M.min(100, t))) / 100,
+   715→    }
+   716→  },
+   717→  from_gradient: (c) => {
+   718→    const value = c.num(0)
+   719→    const bottom = c.num(1, undefined, 0) ?? 0
+   720→    const top = c.num(2, undefined, 1) ?? 1
+   721→    const cBot = toColor(c.raw(3))
+   722→    const cTop = toColor(c.raw(4))
+   723→    if (value === null) return cBot
+   724→    const t = M.max(0, M.min(1, (value - bottom) / (top - bottom || 1)))
+   725→    return {
+   726→      r: cBot.r + (cTop.r - cBot.r) * t,
+   727→      g: cBot.g + (cTop.g - cBot.g) * t,
+   728→      b: cBot.b + (cTop.b - cBot.b) * t,
+   729→      a: cBot.a + (cTop.a - cBot.a) * t,
+   730→    }
+   731→  },
+   732→  r: (c) => toColor(c.raw(0)).r,
+   733→  g: (c) => toColor(c.raw(0)).g,
+   734→  b: (c) => toColor(c.raw(0)).b,
+   735→  t: (c) => toColor(c.raw(0)).a * 100,
+   736→}
+   737→
+   738→// ---------- input.* ----------
+   739→
+   740→function registerInput(
+   741→  ctx: BuiltinCtx,
+   742→  kind: InputKind,
+   743→  defval: PineValue,
+   744→  title: string,
+   745→  opts: {
+   746→    minval?: number | null
+   747→    maxval?: number | null
+   748→    step?: number | null
+   749→    options?: string[] | null
+   750→    group?: string | null
+   751→    inline?: string | null
+   752→    tooltip?: string | null
+   753→  }
+   754→): PineValue {
+   755→  const desc: InputDesc = {
+   756→    id: ctx.node.id,
+   757→    kind,
+   758→    title,
+   759→    defval:
+   760→      kind === 'bool'
+   761→        ? Boolean(defval)
+   762→        : kind === 'int' || kind === 'float'
+   763→          ? Number(defval) || 0
+   764→          : String(defval ?? ''),
+   765→    minval: opts.minval ?? undefined,
+   766→    maxval: opts.maxval ?? undefined,
+   767→    step: opts.step ?? undefined,
+   768→    options: opts.options ?? undefined,
+   769→    group: opts.group ?? undefined,
+   770→    inline: opts.inline ?? undefined,
+   771→    tooltip: opts.tooltip ?? undefined,
+   772→  }
+   773→  ctx.rt.meta.kind = ctx.rt.meta.kind || 'indicator'
+   774→  // dedupe by node id
+   775→  const existing = ctx.rt.inputs.find((x) => x.id === desc.id)
+   776→  if (existing) Object.assign(existing, desc)
+   777→  else ctx.rt.inputs.push(desc)
+   778→  const override = ctx.rt.paramOverrides[desc.id]
+   779→  if (override !== undefined) {
+   780→    return kind === 'int' || kind === 'float'
+   781→      ? Number(override)
+   782→      : kind === 'bool'
+   783→        ? Boolean(override)
+   784→        : override
+   785→  }
+   786→  return defval
+   787→}
+   788→
+   789→function inputArg(ctx: BuiltinCtx, pos: number, name: string, def?: PineValue): PineValue {
+   790→  const a = ctx.named(name)
+   791→  if (a) return a.value
+   792→  return ctx.has(pos) ? ctx.raw(pos) : (def ?? null)
+   793→}
+   794→
+   795→const NS_INPUT: Record<string, BuiltinFn> = {
+   796→  int: (c) => {
+   797→    const defv = inputArg(c, 0, 'defval', 0)
+   798→    return registerInput(c, 'int', typeof defv === 'number' ? defv : 0, String(inputArg(c, 1, 'title', 'Input')), {
+   799→      minval: inputArg(c, 2, 'minval') as number | null,
+   800→      maxval: inputArg(c, 3, 'maxval') as number | null,
+   801→      step: inputArg(c, 4, 'step') as number | null,
+   802→      group: inputArg(c, 5, 'group') as string | null,
+   803→      tooltip: inputArg(c, 6, 'tooltip') as string | null,
+   804→      inline: inputArg(c, 7, 'inline') as string | null,
+   805→    })
+   806→  },
+   807→  float: (c) => {
+   808→    const defv = inputArg(c, 0, 'defval', 0)
+   809→    return registerInput(c, 'float', typeof defv === 'number' ? defv : 0, String(inputArg(c, 1, 'title', 'Input')), {
+   810→      minval: inputArg(c, 2, 'minval') as number | null,
+   811→      maxval: inputArg(c, 3, 'maxval') as number | null,
+   812→      step: inputArg(c, 4, 'step') as number | null,
+   813→      group: inputArg(c, 5, 'group') as string | null,
+   814→      tooltip: inputArg(c, 6, 'tooltip') as string | null,
+   815→      inline: inputArg(c, 7, 'inline') as string | null,
+   816→    })
+   817→  },
+   818→  bool: (c) => {
+   819→    const defv = inputArg(c, 0, 'defval', false)
+   820→    return registerInput(c, 'bool', Boolean(defv), String(inputArg(c, 1, 'title', 'Input')), {
+   821→      group: inputArg(c, 2, 'group') as string | null,
+   822→      tooltip: inputArg(c, 3, 'tooltip') as string | null,
+   823→      inline: inputArg(c, 4, 'inline') as string | null,
+   824→    })
+   825→  },
+   826→  string: (c) => {
+   827→    const defv = inputArg(c, 0, 'defval', '')
+   828→    const options = inputArg(c, 2, 'options') as PineValue[] | null
+   829→    return registerInput(c, 'string', String(defv ?? ''), String(inputArg(c, 1, 'title', 'Input')), {
+   830→      options: Array.isArray(options) ? options.map(String) : null,
+   831→      group: inputArg(c, 3, 'group') as string | null,
+   832→      tooltip: inputArg(c, 4, 'tooltip') as string | null,
+   833→      inline: inputArg(c, 5, 'inline') as string | null,
+   834→    })
+   835→  },
+   836→  color: (c) => {
+   837→    const defv = inputArg(c, 0, 'defval', '#2962FF')
+   838→    return registerInput(c, 'color', typeof defv === 'string' ? defv : '#2962FF', String(inputArg(c, 1, 'title', 'Input')), {
+   839→      group: inputArg(c, 2, 'group') as string | null,
+   840→      tooltip: inputArg(c, 3, 'tooltip') as string | null,
+   841→      inline: inputArg(c, 4, 'inline') as string | null,
+   842→    })
+   843→  },
+   844→  source: (c) => {
+   845→    const defv = inputArg(c, 0, 'defval', null)
+   846→    let name = 'close'
+   847→    if (defv !== null && typeof defv === 'object' && '__source' in defv) {
+   848→      name = (defv as { __source: string }).__source
+   849→    }
+   850→    const registered = registerInput(c, 'source', name, String(inputArg(c, 1, 'title', 'Source')), {
+   851→      group: inputArg(c, 2, 'group') as string | null,
+   852→      tooltip: inputArg(c, 3, 'tooltip') as string | null,
+   853→    })
+   854→    return { __source: String(registered) }
+   855→  },
+   856→  text_area: (c) => registerInput(c, 'string', String(inputArg(c, 0, 'defval', '')), String(inputArg(c, 1, 'title', 'Input')), {}),
+   857→  time: (c) => registerInput(c, 'int', Number(inputArg(c, 0, 'defval', 0)), String(inputArg(c, 1, 'title', 'Input')), {}),
+   858→}
+   859→
+   860→// ---------- top-level output functions ----------
+   861→
+   862→function plotColor(ctx: BuiltinCtx, defColor: string): PineColor {
+   863→  const a = ctx.named('color')
+   864→  if (a) {
+   865→    if (na(a.value)) return hexToColor(defColor)
+   866→    if (isColor(a.value)) return a.value
+   867→    if (typeof a.value === 'string') return hexToColor(a.value)
+   868→    return hexToColor(defColor)
+   869→  }
+   870→  return hexToColor(defColor)
+   871→}
+   872→
+   873→function ensurePlot(ctx: BuiltinCtx, overlay: boolean | undefined): PlotHandle {
+   874→  const existing = ctx.rt.plots.find((p) => p.id === ctx.node.id)
+   875→  if (!existing) {
+   876→    ctx.rt.plots.push({
+   877→      id: ctx.node.id,
+   878→      title: `Plot ${ctx.rt.plots.length + 1}`,
+   879→      data: [],
+   880→      color: '',
+   881→      style: 'line',
+   882→      lineWidth: 1,
+   883→      histbase: 0,
+   884→      overlay: overlay ?? ctx.rt.meta.overlay,
+   885→      display: true,
+   886→    })
+   887→  }
+   888→  return { __plot: ctx.node.id }
+   889→}
+   890→
+   891→function lastSeg(v: unknown): string {
+   892→  return String(v ?? '').split('.').pop() ?? ''
+   893→}
+   894→
+   895→const NS_PLOT_STYLE_FN: BuiltinFn = (ctx) => {
+   896→  const handle = ensurePlot(ctx, undefined)
+   897→  const plot = ctx.rt.plots.find((p) => p.id === (handle as PlotHandle).__plot)!
+   898→  const series = ctx.num(0)
+   899→  const styleArg = ctx.raw(2, 'style')
+   900→  const colorArg = ctx.named('color')?.value ?? null
+   901→  const linewidth = ctx.num(3, 'linewidth', 1) ?? 1
+   902→  const histbase = ctx.num(4, 'histbase', 0) ?? 0
+   903→  const displayArg = ctx.named('display')?.value
+   904→  const titleArg = ctx.named('title')?.value
+   905→
+   906→  if (typeof titleArg === 'string' && titleArg) plot.title = titleArg
+   907→  else if (ctx.has(1) && typeof ctx.raw(1) === 'string' && ctx.raw(1)) plot.title = String(ctx.raw(1))
+   908→  const styleSeg = lastSeg(styleArg)
+   909→  if (styleSeg.startsWith('style_')) {
+   910→    const s = styleSeg.replace('style_', '') as typeof plot.style
+   911→    plot.style = s === 'linebr' ? 'line' : s
+   912→  }
+   913→  plot.lineWidth = linewidth
+   914→  plot.histbase = histbase
+   915→  const displaySeg = lastSeg(displayArg)
+   916→  if (displayArg !== null && displayArg !== undefined && displaySeg === 'none') plot.display = false
+   917→  // per-bar color (supports series colors)
+   918→  if (!plot.colorData) plot.colorData = []
+   919→  plot.colorData[ctx.rt.i] = colorArg !== null && (isColor(colorArg) || typeof colorArg === 'string')
+   920→    ? colorToCss(toColor(colorArg))
+   921→    : null
+   922→  plot.data[ctx.rt.i] = series
+   923→  return handle
+   924→}
+   925→
+   926→const TOP_PLOT: BuiltinFn = (ctx) => {
+   927→  return NS_PLOT_STYLE_FN(ctx)
+   928→}
+   929→
+   930→function shapePosition(ctx: BuiltinCtx): 'aboveBar' | 'belowBar' | 'inBar' {
+   931→  const loc = lastSeg(ctx.raw(3, 'location'))
+   932→  if (loc === 'abovebar' || loc === 'top') return 'aboveBar'
+   933→  if (loc === 'belowbar' || loc === 'bottom') return 'belowBar'
+   934→  return 'aboveBar'
+   935→}
+   936→
+   937→const TOP_PLOTSHAPE: BuiltinFn = (ctx) => {
+   938→  const cond = ctx.bool(0)
+   939→  const existing = ctx.rt.shapes.find((s) => s.id === ctx.node.id)
+   940→  if (!existing) {
+   941→    ctx.rt.shapes.push({
+   942→      id: ctx.node.id,
+   943→      title: String(ctx.raw(1, 'title') ?? ''),
+   944→      markers: [],
+   945→      overlay: true,
+   946→    })
+   947→  }
+   948→  const shape = ctx.rt.shapes.find((s) => s.id === ctx.node.id)!
+   949→  const style = lastSeg(ctx.raw(2, 'style') ?? 'shape.circle').replace('shape_', '')
+   950→  const color = ctx.named('color')
+   951→    ? colorToCss(toColor(ctx.named('color')!.value))
+   952→    : colorToCss(hexToColor('#2962FF'))
+   953→  const size = lastSeg(ctx.raw(5, 'size') ?? 'size.small').replace('size_', '')
+   954→  const text = String(ctx.raw(6, 'text') ?? '') || String(ctx.named('text')?.value ?? '')
+   955→  if (cond) {
+   956→    shape.markers.push({
+   957→      index: ctx.rt.i,
+   958→      position: shapePosition(ctx),
+   959→      shape: style,
+   960→      color,
+   961→      text,
+   962→      size,
+   963→    })
+   964→  }
+   965→  return null
+   966→}
+   967→
+   968→const TOP_HLINE: BuiltinFn = (ctx) => {
+   969→  const price = ctx.num(0)
+   970→  const title = String(ctx.raw(1, 'title') ?? '')
+   971→  const color = ctx.named('color')
+   972→    ? colorToCss(toColor(ctx.named('color')!.value))
+   973→    : colorToCss(hexToColor('#787B86'))
+   974→  const style = lastSeg(ctx.raw(2, 'linestyle') ?? 'hline.style_solid').replace('style_', '') as
+   975→    | 'solid'
+   976→    | 'dashed'
+   977→    | 'dotted'
+   978→  if (price !== null) {
+   979→    // register once per call site
+   980→    if (!ctx.rt.hlines.some((h) => h.id === ctx.node.id)) {
+   981→      ctx.rt.hlines.push({
+   982→        id: ctx.node.id,
+   983→        price,
+   984→        title,
+   985→        color,
+   986→        style: ['dashed', 'dotted'].includes(style) ? style : 'solid',
+   987→        overlay: ctx.rt.meta.overlay,
+   988→      })
+   989→    }
+   990→  }
+   991→  return null
+   992→}
+   993→
+   994→const TOP_BGCOLOR: BuiltinFn = (ctx) => {
+   995→  const c = ctx.raw(0)
+   996→  if (isColor(c) || typeof c === 'string') {
+   997→    ctx.rt.bgcolors[ctx.rt.i] = colorToCss(toColor(c))
+   998→  } else {
+   999→    ctx.rt.bgcolors[ctx.rt.i] = null
+  1000→  }
+  1001→  return null
+  1002→}
+  1003→
+  1004→const TOP_BARCOLOR: BuiltinFn = (ctx) => {
+  1005→  const c = ctx.raw(0)
+  1006→  if (isColor(c) || typeof c === 'string') {
+  1007→    ctx.rt.barcolors[ctx.rt.i] = colorToCss(toColor(c))
+  1008→  } else {
+  1009→    ctx.rt.barcolors[ctx.rt.i] = null
+  1010→  }
+  1011→  return null
+  1012→}
+  1013→
+  1014→const TOP_FILL: BuiltinFn = (ctx) => {
+  1015→  const a = ctx.raw(0)
+  1016→  const b = ctx.raw(1)
+  1017→  if (
+  1018→    a !== null &&
+  1019→    b !== null &&
+  1020→    typeof a === 'object' &&
+  1021→    '__plot' in a &&
+  1022→    typeof b === 'object' &&
+  1023→    '__plot' in b
+  1024→  ) {
+  1025→    if (!ctx.rt.fills.some((f) => f.id === ctx.node.id)) {
+  1026→      const color = ctx.named('color')
+  1027→        ? colorToCss(toColor(ctx.named('color')!.value))
+  1028→        : 'rgba(41,98,255,0.12)'
+  1029→      ctx.rt.fills.push({
+  1030→        id: ctx.node.id,
+  1031→        title: String(ctx.named('title')?.value ?? ''),
+  1032→        a: (a as PlotHandle).__plot,
+  1033→        b: (b as PlotHandle).__plot,
+  1034→        color,
+  1035→        overlay: ctx.rt.meta.overlay,
+  1036→      })
+  1037→    }
+  1038→  }
+  1039→  return null
+  1040→}
+  1041→
+  1042→const TOP_ALERTCONDITION: BuiltinFn = (ctx) => {
+  1043→  const cond = ctx.bool(0)
+  1044→  const title = String(ctx.raw(1) ?? 'Alert')
+  1045→  const message = String(ctx.raw(2) ?? title)
+  1046→  let entry = ctx.rt.alertConditions.find((a) => a.title === title)
+  1047→  if (!entry) {
+  1048→    entry = { title, message, data: [] }
+  1049→    ctx.rt.alertConditions.push(entry)
+  1050→  }
+  1051→  entry.data[ctx.rt.i] = cond === true
+  1052→  return null
+  1053→}
+  1054→
+  1055→const TOP_ALERT: BuiltinFn = (ctx) => {
+  1056→  const message = ctx.raw(0)
+  1057→  if (ctx.rt.isLastBar && message !== null) {
+  1058→    ctx.rt.firedAlerts.push({ message: String(message), index: ctx.rt.i })
+  1059→  }
+  1060→  return null
+  1061→}
+  1062→
+  1063→function strategyMeta(ctx: BuiltinCtx) {
+  1064→  const title = String(ctx.raw(0) ?? 'Strategy')
+  1065→  const shortTitle = String(ctx.raw(1, 'shorttitle') ?? title)
+  1066→  const overlay = Boolean(ctx.raw(2, 'overlay') ?? false)
+  1067→  ctx.rt.meta.title = title
+  1068→  ctx.rt.meta.shortTitle = shortTitle
+  1069→  ctx.rt.meta.overlay = overlay
+  1070→  ctx.rt.meta.kind = 'strategy'
+  1071→  const ic = ctx.num(3, 'initial_capital', 10000)
+  1072→  if (ic !== null) ctx.rt.meta.initialCapital = ic
+  1073→  const comm = ctx.num(4, 'commission_value', 0.05)
+  1074→  if (comm !== null) ctx.rt.meta.commissionPct = comm
+  1075→  const pyr = ctx.num(5, 'pyramiding', 0)
+  1076→  if (pyr !== null) ctx.rt.meta.pyramiding = pyr
+  1077→  return null
+  1078→}
+  1079→
+  1080→// ---------- top-level helpers ----------
+  1081→
+  1082→function nzFn(ctx: BuiltinCtx): PineValue {
+  1083→  const v = ctx.raw(0)
+  1084→  if (na(v)) return ctx.has(1) ? ctx.raw(1) : 0
+  1085→  return v
+  1086→}
+  1087→
+  1088→function naFn(ctx: BuiltinCtx): PineValue {
+  1089→  return na(ctx.raw(0))
+  1090→}
+  1091→
+  1092→// ---------- Registries ----------
+  1093→
+  1094→export const NS_TA: Record<string, BuiltinFn> = {
+  1095→  sma: taSma,
+  1096→  ema: taEma,
+  1097→  rma: taRma,
+  1098→  wma: taWma,
+  1099→  hma: taHma,
+  1100→  vwma: taVwma,
+  1101→  rsi: taRsi,
+  1102→  macd: taMacd,
+  1103→  stoch: taStoch,
+  1104→  atr: taAtr,
+  1105→  tr: taTr,
+  1106→  stdev: taStdev,
+  1107→  deviation: taStdev,
+  1108→  bb: taBb,
+  1109→  bbw: (c) => {
+  1110→    const src = c.num(0)
+  1111→    const len = Math.max(1, c.int(1, undefined, 20) ?? 20)
+  1112→    const mult = c.num(2, undefined, 2) ?? 2
+  1113→    if (!c.state.data) c.state.data = { win: [] as number[] }
+  1114→    const d = c.state.data as { win: number[] }
+  1115→    if (src === null) return null
+  1116→    pushWindow(d.win, src, len)
+  1117→    if (!windowHas(d.win, len)) return null
+  1118→    const mean = windowMean(d.win)!
+  1119→    let sq = 0
+  1120→    for (const x of d.win) sq += (x - mean) * (x - mean)
+  1121→    const sd = Math.sqrt(sq / len)
+  1122→    return mean === 0 ? null : (4 * sd) / mean
+  1123→  },
+  1124→  supertrend: taSupertrend,
+  1125→  crossover: taCrossover,
+  1126→  crossunder: taCrossunder,
+  1127→  cross: taCross,
+  1128→  highest: windowFn('max'),
+  1129→  lowest: windowFn('min'),
+  1130→  change: taChange,
+  1131→  mom: taChange,
+  1132→  cum: taCum,
+  1133→  vwap: taVwap,
+  1134→  barssince: taBarssince,
+  1135→  since: taBarssince,
+  1136→  valuewhen: taValuewhen,
+  1137→  rising: trendFn(1),
+  1138→  falling: trendFn(-1),
+  1139→  linreg: taLinreg,
+  1140→  obv: taObv,
+  1141→  fixnan: taFixnan,
+  1142→  pivotpoint: () => null,
+  1143→}
+  1144→
+  1145→export { NS_MATH, NS_STR, NS_COLOR, NS_INPUT }
+  1146→
+  1147→export const TOPLEVEL: Record<string, BuiltinFn> = {
+  1148→  plot: TOP_PLOT,
+  1149→  plotshape: TOP_PLOTSHAPE,
+  1150→  plotchar: TOP_PLOTSHAPE,
+  1151→  plotarrow: TOP_PLOTSHAPE,
+  1152→  hline: TOP_HLINE,
+  1153→  bgcolor: TOP_BGCOLOR,
+  1154→  barcolor: TOP_BARCOLOR,
+  1155→  fill: TOP_FILL,
+  1156→  alertcondition: TOP_ALERTCONDITION,
+  1157→  alert: TOP_ALERT,
+  1158→  nz: nzFn,
+  1159→  na: naFn,
+  1160→  fixnan: taFixnan,
+  1161→  max: NS_MATH.max,
+  1162→  min: NS_MATH.min,
+  1163→  abs: NS_MATH.abs,
+  1164→  pow: NS_MATH.pow,
+  1165→  sqrt: NS_MATH.sqrt,
+  1166→  round: NS_MATH.round,
+  1167→  floor: NS_MATH.floor,
+  1168→  ceil: NS_MATH.ceil,
+  1169→  log: NS_MATH.log,
+  1170→  exp: NS_MATH.exp,
+  1171→  sign: NS_MATH.sign,
+  1172→  avg: NS_MATH.avg,
+  1173→  indicator: (ctx) => {
+  1174→    const title = String(ctx.raw(0) ?? 'Indicator')
+  1175→    const shortTitle = String(ctx.raw(1, 'shorttitle') ?? title)
+  1176→    const overlay = Boolean(ctx.raw(2, 'overlay') ?? false)
+  1177→    ctx.rt.meta.title = title
+  1178→    ctx.rt.meta.shortTitle = shortTitle
+  1179→    ctx.rt.meta.overlay = overlay
+  1180→    ctx.rt.meta.kind = 'indicator'
+  1181→    const fmt = ctx.named('format')?.value
+  1182→    if (typeof fmt === 'string') ctx.rt.meta.format = fmt
+  1183→    const prec = ctx.named('precision')?.value
+  1184→    if (typeof prec === 'number') ctx.rt.meta.precision = prec
+  1185→    return null
+  1186→  },
+  1187→  strategy: strategyMeta,
+  1188→}
+  1189→

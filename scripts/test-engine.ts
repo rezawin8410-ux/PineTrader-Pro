@@ -30,7 +30,7 @@ const bars = makeBars(500)
 interface TestCase {
   name: string
   code: string
-  check: (r: ReturnType<typeof runPineScript>, log: (s: string) => void) => boolean
+  check: (r: ReturnType<typeof runPineScript>, log: (s: string) => void, self?: TestCase) => boolean
 }
 
 const tests: TestCase[] = [
@@ -293,6 +293,155 @@ plot(ta.sma(close, len), "SMA")
       return true
     },
   },
+  {
+    name: 'new ta functions: cci/mfi/wpr/roc/sar/kc/dmi/pivots',
+    code: `//@version=5
+indicator("New TA")
+c = ta.cci(close, 20)
+m = ta.mfi(hlc3, 14)
+w = ta.wpr(14)
+rc = ta.roc(close, 10)
+sr = ta.sar(0.02, 0.02, 0.2)
+[kcU, kcM, kcL] = ta.kc(close, 20, 2)
+[diP, diM, adx] = ta.dmi(14, 14)
+ph = ta.pivothigh(high, 3, 3)
+pl = ta.pivotlow(low, 3, 3)
+plot(c, "CCI")
+plot(m, "MFI")
+plot(w, "WPR")
+plot(rc, "ROC")
+plot(sr, "SAR")
+plot(kcU, "KCu")
+plot(diP, "+DI")
+plot(adx, "ADX")
+plot(ph, "PH")
+plot(pl, "PL")
+`,
+    check: (r, log) => {
+      if (!r.ok) return log('error: ' + JSON.stringify(r.error)), false
+      const last = (i: number) => r.plots[i]?.data[r.plots[i].data.length - 1]
+      log(
+        `cci=${last(0)?.toFixed(1)} mfi=${last(1)?.toFixed(1)} wpr=${last(2)?.toFixed(1)} roc=${last(3)?.toFixed(2)} sar=${last(4)?.toFixed(2)} adx=${last(7)?.toFixed(1)}`
+      )
+      for (let i = 0; i < 8; i++) {
+        const v = last(i)
+        if (v === null || v === undefined || Number.isNaN(v)) return log(`plot ${i} na at last bar`), false
+      }
+      const mfi = last(1)!
+      if (mfi < 0 || mfi > 100) return log('mfi out of range'), false
+      const wpr = last(2)!
+      if (wpr > 0 || wpr < -100) return log('wpr out of range'), false
+      const adx = last(7)!
+      if (adx < 0 || adx > 100) return log('adx out of range'), false
+      return true
+    },
+  },
+  {
+    name: 'request.security MTF (resampled daily EMA)',
+    code: `//@version=5
+indicator("MTF", overlay=true)
+dEma = request.security(syminfo.tickerid, "1D", ta.ema(close, 10))
+[dEma2, dRsi] = request.security(syminfo.tickerid, "D", [ta.ema(close, 5), ta.rsi(close, 14)])
+plot(dEma, "DEMA")
+plot(dEma2, "DEMA2")
+plot(dRsi, "DRSI")
+`,
+    check: (r, log) => {
+      if (!r.ok) return log('error: ' + JSON.stringify(r.error)), false
+      const de = r.plots[0]?.data
+      const drsi = r.plots[2]?.data
+      if (!de || !drsi) return log('plots missing'), false
+      const lastDe = de[de.length - 1]
+      const lastRsi = drsi[drsi.length - 1]
+      log(`dEma=${lastDe?.toFixed(2)} dRsi=${lastRsi?.toFixed(1)}`)
+      if (lastDe === null || lastDe === undefined) return log('dEma na'), false
+      if (lastRsi === null || lastRsi === undefined) return log('dRsi na'), false
+      if (lastRsi < 0 || lastRsi > 100) return log('rsi out of range'), false
+      // daily EMA should be close in magnitude to the hourly close
+      const close = bars[bars.length - 1].close
+      if (Math.abs(lastDe - close) / close > 0.3) return log(`dEma too far from close ${close}`), false
+      return true
+    },
+  },
+  {
+    name: 'array literal expression',
+    code: `//@version=5
+indicator("Arr")
+pair = [ta.sma(close, 5), ta.sma(close, 10)]
+[a, b] = pair
+plot(a, "A")
+plot(b, "B")
+`,
+    check: (r, log) => {
+      if (!r.ok) return log('error: ' + JSON.stringify(r.error)), false
+      const a = r.plots[0]?.data[r.plots[0].data.length - 1]
+      const b = r.plots[1]?.data[r.plots[1].data.length - 1]
+      log(`a=${a?.toFixed(2)} b=${b?.toFixed(2)}`)
+      return a !== null && b !== null && a !== undefined && b !== undefined
+    },
+  },
+  {
+    name: 'backtest settings: commission/slippage/position sizing',
+    code: `//@version=5
+strategy("BT Settings", overlay=true, initial_capital=10000)
+fast = ta.ema(close, 9)
+slow = ta.ema(close, 21)
+if ta.crossover(fast, slow)
+    strategy.entry("L", strategy.long)
+if ta.crossunder(fast, slow)
+    strategy.entry("S", strategy.short)
+`,
+    check: (r, log, t) => {
+      if (!r.ok) return log('error: ' + JSON.stringify(r.error)), false
+      const s1 = r.strategy
+      if (!s1) return log('no strategy report'), false
+      // run again with 0.1% commission + 0.05% slippage
+      const r2 = runPineScript(t.code, bars, {
+        symbol: 'BTCUSDT',
+        timeFrame: '1h',
+        backtest: { commissionPct: 0.1, slippagePct: 0.05, positionMode: 'percent', positionValue: 100, initialCapital: 10000 },
+      })
+      const s2 = r2.strategy
+      if (!s2) return log('no strategy 2'), false
+      log(`base net=${s1.netProfitPct.toFixed(2)}% comm2=${s2.commissionPaid.toFixed(1)} net2=${s2.netProfitPct.toFixed(2)}%`)
+      if (s2.commissionPaid <= 0) return log('commission not charged'), false
+      if (s2.netProfitPct > s1.netProfitPct) return log('costs should reduce profit'), false
+      if (s2.buyHoldPct === 0) return log('buyHold missing'), false
+      if (s2.exposurePct <= 0) return log('exposure missing'), false
+      // fixed sizing
+      const r3 = runPineScript(t.code, bars, {
+        symbol: 'BTCUSDT',
+        timeFrame: '1h',
+        backtest: { positionMode: 'fixed', positionValue: 5000 },
+      })
+      if (!r3.strategy) return log('fixed mode failed'), false
+      log(`fixed net=${r3.strategy.netProfitPct.toFixed(2)}%`)
+      return true
+    },
+  },
+  {
+    name: 'debug vars export',
+    code: `//@version=5
+indicator("Debug")
+len = input.int(14, "Len")
+myEma = ta.ema(close, len)
+flag = close > myEma
+plot(myEma)
+`,
+    check: (r, log, t) => {
+      if (!r.ok) return log('error: ' + JSON.stringify(r.error)), false
+      const r2 = runPineScript(t.code, bars, { symbol: 'BTCUSDT', timeFrame: '1h', debug: true })
+      const vars = r2.debugVars ?? []
+      const names = vars.map((v) => v.name)
+      log(`vars=[${names.join(',')}]`)
+      const ema = vars.find((v) => v.name === 'myEma')
+      const flag = vars.find((v) => v.name === 'flag')
+      if (!ema) return log('myEma missing'), false
+      if (!flag) return log('flag missing'), false
+      if (typeof ema.last !== 'number') return log('ema last not number'), false
+      return true
+    },
+  },
 ]
 
 let pass = 0
@@ -302,7 +451,7 @@ for (const t of tests) {
   let result = false
   let out = ''
   try {
-    result = t.check(r, (s) => (out += s))
+    result = t.check(r, (s) => (out += s), t)
   } catch (e) {
     out += ' threw: ' + (e as Error).message
   }

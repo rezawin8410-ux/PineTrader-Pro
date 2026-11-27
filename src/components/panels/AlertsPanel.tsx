@@ -15,6 +15,7 @@ interface AlertEvent {
   id: string
   price: number
   message: string
+  delivered?: string | null
   createdAt: string
 }
 
@@ -31,6 +32,11 @@ interface AlertRow {
   status: string
   triggeredCount: number
   lastTriggeredAt: string | null
+  logic: string
+  priceCond: 'above' | 'below' | null
+  priceValue: number | null
+  notifyTelegram: boolean
+  notifyWebhook: boolean
   events: AlertEvent[]
 }
 
@@ -104,6 +110,12 @@ export function AlertsPanel() {
   const [maSlow, setMaSlow] = useState(21)
   const [maType, setMaType] = useState('EMA')
   const [maDir, setMaDir] = useState<'over' | 'under'>('over')
+  // compound condition + delivery
+  const [priceCond, setPriceCond] = useState<'none' | 'above' | 'below'>('none')
+  const [priceValue, setPriceValue] = useState('')
+  const [logic, setLogic] = useState<'any' | 'all'>('all')
+  const [notifyTelegram, setNotifyTelegram] = useState(false)
+  const [notifyWebhook, setNotifyWebhook] = useState(false)
 
   const firingRef = useRef<Set<string>>(new Set())
   const { bars } = useKlines(alertSymbol, alertInterval, 60, false)
@@ -160,6 +172,15 @@ export function AlertsPanel() {
   const checkAlerts = useCallback(async () => {
     const list = await fetch('/api/alerts').then((r) => r.json()).catch(() => ({ data: [] }))
     const rows: AlertRow[] = list.data || []
+    const priceCondTrue = (a: AlertRow, price: number): boolean | null => {
+      if (!a.priceCond || a.priceValue === null) return null
+      return a.priceCond === 'above' ? price > a.priceValue : price < a.priceValue
+    }
+    const combine = (a: AlertRow, main: boolean, price: number): boolean => {
+      const pc = priceCondTrue(a, price)
+      if (pc === null) return main
+      return a.logic === 'all' ? main && pc : main || pc
+    }
     for (const a of rows) {
       if (!a.enabled) continue
       try {
@@ -187,7 +208,8 @@ export function AlertsPanel() {
           if (cond && cond.data[cond.data.length - 1] === true) {
             const price = bars[bars.length - 1].close
             const wasPrev = cond.data[cond.data.length - 2] === true
-            if (!wasPrev) await fire(a, price)
+            const combined = combine(a, !wasPrev, price)
+            if (combined) await fire(a, price)
           }
         } else if (a.kind === 'ma_cross') {
           const kl = await fetch(`/api/binance/klines?symbol=${a.symbol}&interval=${a.interval}&limit=300`)
@@ -203,9 +225,11 @@ export function AlertsPanel() {
             volume: parseFloat(String(r[5])),
           }))
           const cfg = JSON.parse(a.message || '{}') as { prev?: boolean }
+          const price = bars[bars.length - 1].close
           const isTrue = evalCondition(a, bars)
-          if (isTrue && !cfg.prev) {
-            await fire(a, bars[bars.length - 1].close)
+          const combined = combine(a, isTrue && !cfg.prev, price)
+          if (combined) {
+            await fire(a, price)
           }
           // store edge state
           await fetch(`/api/alerts/${a.id}`, {
@@ -229,7 +253,7 @@ export function AlertsPanel() {
             a.kind === 'price_above'
               ? a.threshold !== null && price > a.threshold
               : a.threshold !== null && price < a.threshold
-          if (isTrue) {
+          if (combine(a, isTrue, price)) {
             await fire(a, price)
             await fetch(`/api/alerts/${a.id}`, {
               method: 'PUT',
@@ -289,6 +313,21 @@ export function AlertsPanel() {
     if (kind === 'ma_cross') {
       body.message = JSON.stringify({ fast: maFast, slow: maSlow, type: maType, dir: maDir })
     }
+    // compound price condition
+    if (kind === 'script_condition' || kind === 'ma_cross') {
+      if (priceCond !== 'none') {
+        const v = parseFloat(priceValue)
+        if (Number.isNaN(v)) {
+          toast.error(t('threshold', lang))
+          return
+        }
+        body.priceCond = priceCond
+        body.priceValue = v
+        body.logic = logic
+      }
+    }
+    body.notifyTelegram = notifyTelegram
+    body.notifyWebhook = notifyWebhook
     await fetch('/api/alerts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -296,6 +335,8 @@ export function AlertsPanel() {
     })
     setCreating(false)
     setThreshold('')
+    setPriceCond('none')
+    setPriceValue('')
     refresh()
     toast.success(t('createAlert', lang))
   }
@@ -305,6 +346,15 @@ export function AlertsPanel() {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ enabled: !a.enabled }),
+    })
+    refresh()
+  }
+
+  const toggleChannel = async (a: AlertRow, channel: 'notifyTelegram' | 'notifyWebhook') => {
+    await fetch(`/api/alerts/${a.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ [channel]: !a[channel] }),
     })
     refresh()
   }
@@ -466,6 +516,70 @@ export function AlertsPanel() {
             </div>
           )}
 
+          {(kind === 'script_condition' || kind === 'ma_cross') && (
+            <div className="rounded-md border border-border bg-secondary/30 p-2.5">
+              <p className="mb-2 text-[11px] font-semibold">{t('compound', lang)}</p>
+              <div className="grid grid-cols-3 gap-2">
+                <Field label={t('combineWith', lang)}>
+                  <select
+                    value={priceCond}
+                    onChange={(e) => setPriceCond(e.target.value as 'none' | 'above' | 'below')}
+                    className="w-full bg-transparent text-xs outline-none"
+                    dir="ltr"
+                  >
+                    <option value="none" className="bg-card">—</option>
+                    <option value="above" className="bg-card">&gt;</option>
+                    <option value="below" className="bg-card">&lt;</option>
+                  </select>
+                </Field>
+                <Field label={t('threshold', lang)}>
+                  <input
+                    value={priceValue}
+                    onChange={(e) => setPriceValue(e.target.value)}
+                    type="number"
+                    disabled={priceCond === 'none'}
+                    className="w-full bg-transparent text-xs tabular-nums outline-none disabled:opacity-40"
+                    dir="ltr"
+                  />
+                </Field>
+                <Field label={t('condition', lang)}>
+                  <select
+                    value={logic}
+                    onChange={(e) => setLogic(e.target.value as 'any' | 'all')}
+                    className="w-full bg-transparent text-xs outline-none"
+                    dir="ltr"
+                  >
+                    <option value="all" className="bg-card">{t('logicAll', lang)}</option>
+                    <option value="any" className="bg-card">{t('logicAny', lang)}</option>
+                  </select>
+                </Field>
+              </div>
+            </div>
+          )}
+
+          {/* delivery channels */}
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-muted-foreground">{t('configBoth', lang)}:</span>
+            <button
+              onClick={() => setNotifyTelegram((v) => !v)}
+              className={cn(
+                'rounded-md px-2.5 py-1.5 text-[11px] font-medium',
+                notifyTelegram ? 'bg-sky-600 text-white' : 'bg-secondary/60 text-muted-foreground'
+              )}
+            >
+              {t('sendTelegram', lang)}
+            </button>
+            <button
+              onClick={() => setNotifyWebhook((v) => !v)}
+              className={cn(
+                'rounded-md px-2.5 py-1.5 text-[11px] font-medium',
+                notifyWebhook ? 'bg-emerald-600 text-white' : 'bg-secondary/60 text-muted-foreground'
+              )}
+            >
+              {t('sendWebhook', lang)}
+            </button>
+          </div>
+
           <button
             onClick={createAlert}
             className="rounded-md bg-primary py-2 text-xs font-semibold text-white hover:bg-primary/90"
@@ -506,6 +620,7 @@ export function AlertsPanel() {
                     {kindLabel(a.kind)}
                     {a.threshold !== null ? ` ${fmtPrice(a.threshold)}` : ''}
                     {a.conditionTitle ? ` — ${a.conditionTitle}` : ''}
+                    {a.priceCond && a.priceValue !== null ? ` ${a.logic === 'all' ? '&&' : '||'} price ${a.priceCond === 'above' ? '>' : '<'} ${fmtPrice(a.priceValue)}` : ''}
                     {a.kind === 'ma_cross' && a.message
                       ? ` — ${(() => {
                           try {
@@ -530,6 +645,29 @@ export function AlertsPanel() {
                 >
                   {a.status === 'triggered' ? t('triggered', lang) : a.enabled ? t('active', lang) : t('paused', lang)}
                 </span>
+                {/* delivery badges */}
+                <button
+                  onClick={() => toggleChannel(a, 'notifyTelegram')}
+                  title={t('sendTelegram', lang)}
+                  className={cn(
+                    'rounded px-1 py-0.5 text-[9px] font-bold',
+                    a.notifyTelegram ? 'bg-sky-600 text-white' : 'bg-secondary text-muted-foreground'
+                  )}
+                  dir="ltr"
+                >
+                  TG
+                </button>
+                <button
+                  onClick={() => toggleChannel(a, 'notifyWebhook')}
+                  title={t('sendWebhook', lang)}
+                  className={cn(
+                    'rounded px-1 py-0.5 text-[9px] font-bold',
+                    a.notifyWebhook ? 'bg-emerald-600 text-white' : 'bg-secondary text-muted-foreground'
+                  )}
+                  dir="ltr"
+                >
+                  WH
+                </button>
                 <button onClick={() => toggleAlert(a)} className="px-1 text-[10px] text-muted-foreground hover:text-foreground">
                   {a.enabled ? '⏸' : '▶'}
                 </button>
@@ -554,7 +692,14 @@ export function AlertsPanel() {
                     <div className="flex flex-col gap-1">
                       {a.events.map((ev) => (
                         <div key={ev.id} className="flex items-center justify-between text-[10px] text-muted-foreground" dir="ltr">
-                          <span>{fmtPrice(ev.price)}</span>
+                          <span>
+                            {fmtPrice(ev.price)}
+                            {ev.delivered && (
+                              <span className="ms-1.5 rounded bg-sky-600/20 px-1 text-[8px] font-bold text-sky-400">
+                                {ev.delivered === 'both' ? 'TG+WH' : ev.delivered === 'telegram' ? 'TG' : 'WH'}
+                              </span>
+                            )}
+                          </span>
                           <span>{new Date(ev.createdAt).toLocaleString()}</span>
                         </div>
                       ))}

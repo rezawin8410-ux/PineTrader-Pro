@@ -28,6 +28,7 @@ export async function POST(req: NextRequest) {
       interval: body.interval || '1h',
       tool: body.tool,
       points: JSON.stringify(body.points),
+      text: typeof body.text === 'string' ? body.text.slice(0, 200) : null,
       color: body.color || '#2962FF',
     },
   })

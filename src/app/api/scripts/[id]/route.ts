@@ -19,6 +19,16 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (typeof body.name === 'string') data.name = body.name.slice(0, 100)
   if (typeof body.code === 'string') data.code = body.code
   if (body.type === 'strategy' || body.type === 'indicator') data.type = body.type
+  const existing = await db.script.findUnique({ where: { id } }).catch(() => null)
+  if (!existing) return NextResponse.json({ error: 'not found' }, { status: 404 })
+  // keep a version snapshot when the code changes (max 30 kept)
+  if (typeof data.code === 'string' && data.code !== existing.code) {
+    await db.scriptVersion.create({ data: { scriptId: id, code: existing.code } }).catch(() => null)
+    const versions = await db.scriptVersion
+      .findMany({ where: { scriptId: id }, orderBy: { createdAt: 'desc' }, skip: 30, select: { id: true } })
+      .catch(() => [])
+    for (const v of versions) await db.scriptVersion.delete({ where: { id: v.id } }).catch(() => null)
+  }
   const script = await db.script.update({ where: { id }, data }).catch(() => null)
   if (!script) return NextResponse.json({ error: 'not found' }, { status: 404 })
   return NextResponse.json({ data: script })

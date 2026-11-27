@@ -1,17 +1,19 @@
 // Built-in Pine Script template library — all verified against the engine subset.
+// v2 gallery: base set + extras merged (40+ templates across 7 categories).
+import { EXTRA_TEMPLATES } from './examples-extra'
 
 export interface PineTemplate {
   id: string
   name: string
   nameFa: string
-  category: 'trend' | 'oscillator' | 'volatility' | 'volume' | 'strategy' | 'custom'
+  category: 'trend' | 'oscillator' | 'volatility' | 'volume' | 'strategy' | 'mtf' | 'custom'
   kind: 'indicator' | 'strategy'
   description: string
   descriptionFa: string
   code: string
 }
 
-export const PINE_TEMPLATES: PineTemplate[] = [
+const BASE_TEMPLATES: PineTemplate[] = [
   {
     id: 'ema-rainbow',
     name: 'EMA Ribbon',
@@ -342,6 +344,18 @@ plotshape(squeezeOn, "Squeeze", style=shape.circle, location=location.top, color
 `,
   },
 ]
+
+export const PINE_TEMPLATES: PineTemplate[] = [...BASE_TEMPLATES, ...EXTRA_TEMPLATES]
+
+export const TEMPLATE_CATEGORIES = [
+  { id: 'trend', label: 'Trend', labelFa: 'روند' },
+  { id: 'oscillator', label: 'Oscillators', labelFa: 'اسیلاتورها' },
+  { id: 'volatility', label: 'Volatility', labelFa: 'نوسان' },
+  { id: 'volume', label: 'Volume', labelFa: 'حجم' },
+  { id: 'strategy', label: 'Strategies', labelFa: 'استراتژی‌ها' },
+  { id: 'mtf', label: 'Multi-TF', labelFa: 'چند تایم‌فریم' },
+  { id: 'custom', label: 'Utilities', labelFa: 'ابزارها' },
+] as const
 
 export const STARTER_SCRIPT = `//@version=5
 indicator("My Indicator", "MyInd", overlay=true)
