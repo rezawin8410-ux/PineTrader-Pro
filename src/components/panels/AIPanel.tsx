@@ -1,0 +1,229 @@
+// AI Assistant panel — chat with the Pine agent: generate scripts, fix errors,
+// explain code, coach strategies. Quick actions operate on the current Studio script.
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { useApp } from '@/lib/store/app'
+import { useKlines } from '@/lib/store/klines'
+import { runPineScript } from '@/lib/pine/engine'
+import { askAI, type AiMsg } from '@/lib/ai'
+import { AiContent } from '@/components/panels/AiShared'
+import { t } from '@/lib/i18n'
+import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
+import { Send, Sparkles, Eraser, Loader2, Wand2, BookOpen, Bug, GraduationCap } from 'lucide-react'
+
+export function AIPanel() {
+  const lang = useApp((s) => s.lang)
+  const symbol = useApp((s) => s.symbol)
+  const interval = useApp((s) => s.interval)
+  const studioCode = useApp((s) => s.studioCode)
+  const studioError = useApp((s) => s.studioError)
+  const { bars } = useKlines(symbol, interval, 500, false)
+
+  const [msgs, setMsgs] = useState<AiMsg[]>([])
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  }, [msgs, busy])
+
+  const push = (m: AiMsg) => setMsgs((prev) => [...prev, m])
+
+  const runAi = async (mode: 'generate' | 'fix' | 'explain' | 'coach' | 'chat', payload: Record<string, unknown>) => {
+    setBusy(true)
+    const res = await askAI(mode, { lang, symbol, interval, history: msgs.slice(-8), ...payload })
+    setBusy(false)
+    if (res.ok && res.content) push({ role: 'assistant', content: res.content })
+    else push({ role: 'assistant', content: `**${t('aiErr', lang)}**` })
+  }
+
+  const sendChat = () => {
+    const text = input.trim()
+    if (!text || busy) return
+    setInput('')
+    push({ role: 'user', content: text })
+    runAi('generate', { prompt: text })
+  }
+
+  // ---- quick actions ----
+  const actBuild = () => {
+    setInput(lang === 'fa' ? 'یک استراتژی بساز که: ' : 'Build a strategy that: ')
+  }
+
+  const actExplain = () => {
+    if (!studioCode.trim()) {
+      toast.error(t('aiNoScript', lang))
+      return
+    }
+    push({ role: 'user', content: t('aiQuickExplain', lang) })
+    runAi('explain', { code: studioCode })
+  }
+
+  const actFix = () => {
+    if (!studioCode.trim()) {
+      toast.error(t('aiNoScript', lang))
+      return
+    }
+    if (!studioError) {
+      toast.info(lang === 'fa' ? 'خطایی در اجرای قبلی ثبت نشده — کد را اجرا کنید' : 'No recorded error — run the script first')
+      return
+    }
+    const lineMatch = studioError.match(/line (\d+)/)
+    push({ role: 'user', content: `${t('aiQuickFix', lang)}: ${studioError}` })
+    runAi('fix', {
+      code: studioCode,
+      error: { message: studioError.replace(/\s*\(line \d+\)\s*$/, ''), line: lineMatch ? Number(lineMatch[1]) : 0 },
+    })
+  }
+
+  const actCoach = () => {
+    if (!studioCode.trim()) {
+      toast.error(t('aiNoScript', lang))
+      return
+    }
+    if (!bars.length) {
+      toast.error(lang === 'fa' ? 'دیتای چارت هنوز بارگذاری نشده' : 'Chart data not loaded yet')
+      return
+    }
+    const res = runPineScript(studioCode, bars, { symbol, timeFrame: interval })
+    if (!res.ok) {
+      toast.error(`${res.error?.message} (line ${res.error?.line})`)
+      return
+    }
+    if (res.meta.kind !== 'strategy' || !res.strategy) {
+      toast.error(t('aiNoStrategy', lang))
+      return
+    }
+    const s = res.strategy
+    push({ role: 'user', content: t('aiQuickCoach', lang) })
+    runAi('coach', {
+      code: studioCode,
+      stats: {
+        netProfitPct: Math.round(s.netProfitPct * 100) / 100,
+        winRatePct: Math.round(s.winRate * 10) / 10,
+        totalTrades: s.totalTrades,
+        maxDrawdownPct: Math.round(s.maxDrawdownPct * 100) / 100,
+        sharpe: Math.round(s.sharpe * 100) / 100,
+        profitFactor: Math.round(s.profitFactor * 100) / 100,
+        avgTradePct: Math.round(s.avgTradePct * 100) / 100,
+        bestTradePct: Math.round(s.bestTradePct * 100) / 100,
+        worstTradePct: Math.round(s.worstTradePct * 100) / 100,
+        longTrades: s.longTrades,
+        shortTrades: s.shortTrades,
+        buyHoldPct: Math.round(s.buyHoldPct * 100) / 100,
+        exposurePct: Math.round(s.exposurePct * 10) / 10,
+      },
+    })
+  }
+
+  const QUICKS = [
+    { id: 'build', icon: <Wand2 className="h-3 w-3" />, label: t('aiQuickBuild', lang), fn: actBuild },
+    { id: 'explain', icon: <BookOpen className="h-3 w-3" />, label: t('aiQuickExplain', lang), fn: actExplain },
+    { id: 'fix', icon: <Bug className="h-3 w-3" />, label: t('aiQuickFix', lang), fn: actFix },
+    { id: 'coach', icon: <GraduationCap className="h-3 w-3" />, label: t('aiQuickCoach', lang), fn: actCoach },
+  ]
+
+  return (
+    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-2 overflow-hidden p-2">
+      {/* header */}
+      <div className="flex items-center gap-2">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary">
+          <Sparkles className="h-4 w-4 text-white" />
+        </span>
+        <div className="min-w-0 leading-none">
+          <p className="text-sm font-extrabold">{t('ai', lang)}</p>
+          <p className="mt-0.5 truncate text-[10px] text-muted-foreground" dir="ltr">
+            {t('aiCtx', lang)}: {symbol} · {interval}
+          </p>
+        </div>
+        {msgs.length > 0 && (
+          <button
+            onClick={() => setMsgs([])}
+            className="ms-auto flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            {t('aiClear', lang)}
+          </button>
+        )}
+      </div>
+
+      {/* messages */}
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto rounded-lg bg-card p-3 pe-1.5">
+        {msgs.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10">
+              <Sparkles className="h-6 w-6 text-primary" />
+            </span>
+            <p className="max-w-sm text-sm font-semibold">{t('aiHello', lang)}</p>
+            <p className="max-w-sm text-[11px] text-muted-foreground">{t('aiHelloSub', lang)}</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {msgs.map((m, i) =>
+              m.role === 'user' ? (
+                <div key={i} className="flex justify-end">
+                  <p className="max-w-[85%] rounded-2xl rounded-ee-sm bg-primary px-3 py-2 text-[12px] leading-5 text-white">
+                    {m.content}
+                  </p>
+                </div>
+              ) : (
+                <div key={i} className="rounded-2xl rounded-es-sm bg-secondary/50 px-3 py-2.5">
+                  <AiContent text={m.content} />
+                </div>
+              )
+            )}
+            {busy && (
+              <div className="flex items-center gap-2 rounded-2xl rounded-es-sm bg-secondary/50 px-3 py-2.5 text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                <span className="text-[11px]">{t('aiThinking', lang)}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* quick actions */}
+      <div className="flex flex-wrap gap-1.5">
+        {QUICKS.map((q) => (
+          <button
+            key={q.id}
+            onClick={q.fn}
+            disabled={busy}
+            className="flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[11px] font-medium hover:border-primary hover:text-primary disabled:opacity-50"
+          >
+            {q.icon}
+            {q.label}
+          </button>
+        ))}
+      </div>
+
+      {/* input */}
+      <div className={cn('flex items-end gap-1.5 rounded-xl border border-border bg-card p-1.5', busy && 'opacity-70')}>
+        <textarea
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              sendChat()
+            }
+          }}
+          rows={2}
+          placeholder={t('aiPlaceholder', lang)}
+          className="max-h-28 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-2 text-[12px] outline-none"
+        />
+        <button
+          onClick={sendChat}
+          disabled={busy || !input.trim()}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-white hover:bg-primary/90 disabled:opacity-40"
+          title={t('aiSend', lang)}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+        </button>
+      </div>
+    </div>
+  )
+}

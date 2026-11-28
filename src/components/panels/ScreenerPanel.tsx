@@ -10,7 +10,9 @@ import { t } from '@/lib/i18n'
 import { toast } from 'sonner'
 import { fmtPrice, fmtCompact } from '@/lib/store/klines'
 import { cn } from '@/lib/utils'
-import { Radar, Loader2, Table2, Grid3x3, Radar as RadarIcon, TrendingUp, TrendingDown, Minus } from 'lucide-react'
+import { Radar, Loader2, Table2, Grid3x3, Radar as RadarIcon, TrendingUp, TrendingDown, Minus, Sparkles } from 'lucide-react'
+import { askAI } from '@/lib/ai'
+import { AiDialog } from '@/components/panels/AiShared'
 
 interface TickerRow {
   symbol: string
@@ -68,6 +70,7 @@ export function ScreenerPanel() {
   const [savedScripts, setSavedScripts] = useState<{ id: string; name: string }[]>([])
   const [huntOn, setHuntOn] = useState(false)
   const [lastScanMs, setLastScanMs] = useState(0)
+  const [showAiScan, setShowAiScan] = useState(false)
 
   const huntRef = useRef(false)
   const lastSignalsRef = useRef<Map<string, string>>(new Map())
@@ -288,6 +291,14 @@ export function ScreenerPanel() {
           {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
           {scanning ? `${t('scanning', lang)} ${progress}%` : t('runScan', lang)}
         </button>
+        <button
+          onClick={() => setShowAiScan(true)}
+          disabled={rows.length === 0 || scanning}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-2.5 text-xs font-medium text-white hover:bg-violet-600/90 disabled:opacity-50"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {t('aiScanBtn', lang)}
+        </button>
         <div className="flex items-center gap-0.5 rounded-md bg-secondary p-0.5">
           <button
             onClick={() => setView('table')}
@@ -420,6 +431,31 @@ export function ScreenerPanel() {
           ))}
         </div>
       )}
+
+      {/* AI market interpretation */}
+      <AiDialog
+        open={showAiScan}
+        title={t('aiScanTitle', lang)}
+        lang={lang}
+        onClose={() => setShowAiScan(false)}
+        run={() =>
+          askAI('scan', {
+            lang,
+            interval,
+            rows: rows.slice(0, 20).map((r) => ({
+              symbol: r.symbol,
+              price: r.price,
+              changePct24h: Math.round(r.changePct * 100) / 100,
+              quoteVolume: Math.round(r.volume),
+              signal: r.signal,
+              values: r.values,
+            })),
+          }).then((r) => {
+            if (r.ok && r.content) return r.content
+            throw new Error(r.error || 'failed')
+          })
+        }
+      />
     </div>
   )
 }

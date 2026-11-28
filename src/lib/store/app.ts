@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { Lang } from '@/lib/i18n'
 import type { RunResult } from '@/lib/pine/types'
 
-export type Tab = 'chart' | 'studio' | 'builder' | 'screener' | 'alerts' | 'watchlist' | 'settings'
+export type Tab = 'chart' | 'studio' | 'builder' | 'screener' | 'alerts' | 'watchlist' | 'ai' | 'settings'
 export type ChartType = 'candles' | 'heikin' | 'line' | 'area'
 export type Theme = 'dark' | 'light'
 
@@ -30,6 +30,14 @@ interface AppState {
   indicators: ActiveIndicator[]
   // currently edited script in studio
   studioScriptId: string | null
+  // mirror of the studio editor code + last compile error (for the AI assistant)
+  studioCode: string
+  studioError: string | null
+  // code handed from AI panel → studio (nonce forces effect trigger)
+  aiStudioCode: { code: string; nonce: number } | null
+  setStudioCode: (c: string) => void
+  setStudioError: (e: string | null) => void
+  pushStudioCode: (c: string) => void
   setLang: (l: Lang) => void
   setTheme: (t: Theme) => void
   setTab: (t: Tab) => void
@@ -71,6 +79,12 @@ export const useApp = create<AppState>((set) => ({
   overlaySymbol: '',
   indicators: [],
   studioScriptId: null,
+  studioCode: '',
+  studioError: null,
+  aiStudioCode: null,
+  setStudioCode: (c) => set({ studioCode: c }),
+  setStudioError: (e) => set({ studioError: e }),
+  pushStudioCode: (c) => set({ aiStudioCode: { code: c, nonce: Date.now() }, studioCode: c, tab: 'studio' }),
   setLang: (l) => {
     set({ lang: l })
     if (typeof window !== 'undefined') {

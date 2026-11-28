@@ -10,6 +10,7 @@ import { VisualBuilder } from '@/components/panels/VisualBuilder'
 import { ScreenerPanel } from '@/components/panels/ScreenerPanel'
 import { AlertsPanel } from '@/components/panels/AlertsPanel'
 import { Watchlist } from '@/components/panels/Watchlist'
+import { AIPanel } from '@/components/panels/AIPanel'
 import { SettingsPanel } from '@/components/panels/SettingsPanel'
 import { cn } from '@/lib/utils'
 import {
@@ -20,6 +21,7 @@ import {
   ListChecks,
   Settings,
   Radar,
+  Sparkles,
   CandlestickChart as ChartIcon,
 } from 'lucide-react'
 
@@ -29,6 +31,7 @@ const TABS: { id: Tab; icon: React.ReactNode }[] = [
   { id: 'builder', icon: <Wand2 className="h-[18px] w-[18px]" /> },
   { id: 'screener', icon: <Radar className="h-[18px] w-[18px]" /> },
   { id: 'watchlist', icon: <ListChecks className="h-[18px] w-[18px]" /> },
+  { id: 'ai', icon: <Sparkles className="h-[18px] w-[18px]" /> },
   { id: 'alerts', icon: <Bell className="h-[18px] w-[18px]" /> },
   { id: 'settings', icon: <Settings className="h-[18px] w-[18px]" /> },
 ]
@@ -58,6 +61,7 @@ export default function Home() {
     screener: t('screener', lang),
     alerts: t('alerts', lang),
     watchlist: t('watchlist', lang),
+    ai: t('ai', lang),
     settings: t('settings', lang),
   }
 
@@ -118,6 +122,11 @@ export default function Home() {
         {tab === 'watchlist' && (
           <div className="h-full">
             <Watchlist />
+          </div>
+        )}
+        {tab === 'ai' && (
+          <div className="h-full">
+            <AIPanel />
           </div>
         )}
         {tab === 'alerts' && (

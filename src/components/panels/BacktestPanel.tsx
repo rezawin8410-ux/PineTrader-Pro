@@ -10,8 +10,10 @@ import { useApp } from '@/lib/store/app'
 import { t, type Lang } from '@/lib/i18n'
 import { fmtPrice } from '@/lib/store/klines'
 import { toast } from 'sonner'
-import { X, Loader2, SlidersHorizontal, GitCompareArrows, Download, TrendingUp, ChevronDown, ChevronUp } from 'lucide-react'
+import { X, Loader2, SlidersHorizontal, GitCompareArrows, Download, TrendingUp, ChevronDown, ChevronUp, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { askAI } from '@/lib/ai'
+import { AiDialog } from '@/components/panels/AiShared'
 
 interface ComboResult {
   params: Record<number, number | boolean | string>
@@ -134,6 +136,7 @@ export function BacktestPanel({
   const [showSettings, setShowSettings] = useState(true)
   const [showOptimizer, setShowOptimizer] = useState(false)
   const [showAB, setShowAB] = useState(false)
+  const [showAiCoach, setShowAiCoach] = useState(false)
 
   // main report computed with settings
   const result = useMemo(() => {
@@ -398,6 +401,13 @@ export function BacktestPanel({
               >
                 <GitCompareArrows className="h-3.5 w-3.5" />
                 {t('abCompare', lang)}
+              </button>
+              <button
+                onClick={() => setShowAiCoach(true)}
+                className="flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-2.5 text-xs font-medium text-white"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {t('aiQuickCoach', lang)}
               </button>
               <button
                 onClick={showTradesOnChart}
@@ -803,6 +813,49 @@ export function BacktestPanel({
           </div>
         )}
       </div>
+
+      {/* AI strategy coach */}
+      <AiDialog
+        open={showAiCoach}
+        title={t('aiCoachTitle', lang)}
+        lang={lang}
+        onClose={() => setShowAiCoach(false)}
+        run={() => {
+          if (!result?.ok || !s) return Promise.reject(new Error('no stats'))
+          return askAI('coach', {
+            lang,
+            code,
+            symbol,
+            interval,
+            commissionPct: settings.commissionPct,
+            slippagePct: settings.slippagePct,
+            positionMode: settings.positionMode,
+            positionValue: settings.positionValue,
+            stats: {
+              netProfitPct: Math.round(s.netProfitPct * 100) / 100,
+              netProfitUsd: Math.round(s.netProfit),
+              winRatePct: Math.round(s.winRate * 10) / 10,
+              totalTrades: s.totalTrades,
+              wins: s.wins,
+              losses: s.losses,
+              maxDrawdownPct: Math.round(s.maxDrawdownPct * 100) / 100,
+              sharpe: Math.round(s.sharpe * 100) / 100,
+              profitFactor: Number.isFinite(s.profitFactor) ? Math.round(s.profitFactor * 100) / 100 : 99,
+              avgTradePct: Math.round(s.avgTradePct * 100) / 100,
+              bestTradePct: Math.round(s.bestTradePct * 100) / 100,
+              worstTradePct: Math.round(s.worstTradePct * 100) / 100,
+              longTrades: s.longTrades,
+              shortTrades: s.shortTrades,
+              buyHoldPct: Math.round(s.buyHoldPct * 100) / 100,
+              exposurePct: Math.round(s.exposurePct * 10) / 10,
+              commissionPaidUsd: Math.round(s.commissionPaid * 10) / 10,
+            },
+          }).then((r) => {
+            if (r.ok && r.content) return r.content
+            throw new Error(r.error || 'failed')
+          })
+        }}
+      />
     </div>
   )
 }

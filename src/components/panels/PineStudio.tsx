@@ -11,6 +11,8 @@ import { PINE_REFERENCE, REF_GROUPS } from '@/lib/pine/reference'
 import type { RunResult, InputDesc } from '@/lib/pine/types'
 import { PineEditor } from '@/components/PineEditor'
 import { BacktestPanel } from '@/components/panels/BacktestPanel'
+import { AiDialog, AiFixDialog } from '@/components/panels/AiShared'
+import { askAI } from '@/lib/ai'
 import { t } from '@/lib/i18n'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
@@ -32,6 +34,8 @@ import {
   History,
   RotateCcw,
   Search,
+  Sparkles,
+  Wrench,
 } from 'lucide-react'
 
 interface SavedScript {
@@ -53,9 +57,13 @@ export function PineStudio() {
   const symbol = useApp((s) => s.symbol)
   const interval = useApp((s) => s.interval)
   const addIndicator = useApp((s) => s.addIndicator)
+  const setStudioCodeStore = useApp((s) => s.setStudioCode)
+  const setStudioErrorStore = useApp((s) => s.setStudioError)
+  const studioCodeStore = useApp((s) => s.studioCode)
+  const aiStudioCode = useApp((s) => s.aiStudioCode)
   const { bars } = useKlines(symbol, interval, 500, false)
 
-  const [code, setCode] = useState(STARTER_SCRIPT)
+  const [code, setCodeState] = useState(() => studioCodeStore || STARTER_SCRIPT)
   const [name, setName] = useState('My Indicator')
   const [scriptId, setScriptId] = useState<string | null>(null)
   const [result, setResult] = useState<RunResult | null>(null)
@@ -75,11 +83,28 @@ export function PineStudio() {
   const [showDebug, setShowDebug] = useState(false)
   const [showVersions, setShowVersions] = useState(false)
   const [versions, setVersions] = useState<ScriptVersion[]>([])
+  const [showAiFix, setShowAiFix] = useState(false)
+  const [showAiExplain, setShowAiExplain] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const showDebugRef = useRef(false)
   useEffect(() => {
     showDebugRef.current = showDebug
   }, [showDebug])
+
+  // sync editor code with the global store (AI assistant reads it; survives tab switches)
+  const codeRef = useRef(code)
+  useEffect(() => {
+    codeRef.current = code
+  })
+  const setCode = useCallback(
+    (c: string | ((prev: string) => string)) => {
+      const next = typeof c === 'function' ? c(codeRef.current) : c
+      codeRef.current = next
+      setCodeState(next)
+      setStudioCodeStore(next)
+    },
+    [setStudioCodeStore]
+  )
 
   const refreshSaved = useCallback(() => {
     fetch('/api/scripts')
@@ -93,7 +118,7 @@ export function PineStudio() {
   }, [refreshSaved])
 
   const runScript = useCallback(
-    (overrides?: Record<number, number | boolean | string>, debug?: boolean) => {
+    (overrides?: Record<number, number | boolean | string>, debug?: boolean, codeOverride?: string) => {
       const withDebug = debug ?? showDebugRef.current
       if (!bars.length) {
         toast.error(lang === 'fa' ? 'دیتای چارت هنوز بارگذاری نشده' : 'Chart data not loaded yet')
@@ -102,13 +127,14 @@ export function PineStudio() {
       setRunning(true)
       // let UI update before heavy sync work
       setTimeout(() => {
-        const res = runPineScript(code, bars, {
+        const res = runPineScript(codeOverride ?? code, bars, {
           symbol,
           timeFrame: interval,
           paramOverrides: overrides ?? params,
           debug: withDebug,
         })
         setResult(res)
+        setStudioErrorStore(res.ok ? null : `${res.error?.message} (line ${res.error?.line})`)
         setRunning(false)
         if (!res.ok) {
           setShowParams(false)
@@ -126,8 +152,39 @@ export function PineStudio() {
         }
       }, 30)
     },
-    [bars, code, symbol, interval, params, lang]
+    [bars, code, symbol, interval, params, lang, setStudioErrorStore]
   )
+
+  // ---- AI handoff: code generated/fixed in the AI panel lands here ----
+  const handoffRef = useRef(runScript)
+  useEffect(() => {
+    handoffRef.current = runScript
+  })
+  const barsRef = useRef(bars)
+  useEffect(() => {
+    barsRef.current = bars
+  })
+  useEffect(() => {
+    if (!aiStudioCode) return
+    const nonce = aiStudioCode.nonce
+    // deferred so the effect does not synchronously setState (react-hooks/set-state-in-effect)
+    const id = setTimeout(() => {
+      const fresh = useApp.getState().aiStudioCode
+      if (!fresh || fresh.nonce !== nonce) return
+      setCode(fresh.code)
+      setScriptId(null)
+      setParams({})
+      setResult(null)
+      toast.success(lang === 'fa' ? 'کد AI در استودیو بارگذاری شد' : 'AI code loaded into Studio')
+      // bars may still be loading on a fresh mount — poll briefly, then auto-run
+      const tryRun = (n: number) => {
+        if (barsRef.current.length) handoffRef.current(undefined, false, fresh.code)
+        else if (n < 40) setTimeout(() => tryRun(n + 1), 250)
+      }
+      tryRun(0)
+    }, 60)
+    return () => clearTimeout(id)
+  }, [aiStudioCode?.nonce])
 
   const onParamChange = (inp: InputDesc, value: number | boolean | string) => {
     const next = { ...params, [inp.id]: value }
@@ -365,6 +422,15 @@ export function PineStudio() {
           {t('debug', lang)}
         </button>
         <button
+          onClick={() => setShowAiExplain(true)}
+          disabled={!code.trim()}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-2.5 text-xs font-medium text-white hover:bg-violet-600/90 disabled:opacity-50"
+          title={t('aiExplainCode', lang)}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {t('aiExplainCode', lang)}
+        </button>
+        <button
           onClick={() => fileInputRef.current?.click()}
           className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
         >
@@ -573,11 +639,50 @@ export function PineStudio() {
             {result.debugVars ? `, debug: ${result.debugVars.length} vars` : ''}
           </p>
         ) : (
-          <p className="text-red-400">
-            ✗ {t('errors', lang)}: {result.error?.message} ({t('line', lang)} {result.error?.line})
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-red-400">
+              ✗ {t('errors', lang)}: {result.error?.message} ({t('line', lang)} {result.error?.line})
+            </p>
+            <button
+              onClick={() => setShowAiFix(true)}
+              className="flex items-center gap-1 rounded bg-violet-600 px-2 py-1 font-sans text-[11px] font-bold text-white hover:bg-violet-600/90"
+            >
+              <Wrench className="h-3 w-3" />
+              {t('aiFixWithAi', lang)}
+            </button>
+          </div>
         )}
       </div>
+
+      {/* ai fix dialog */}
+      <AiFixDialog
+        open={showAiFix}
+        code={code}
+        error={result?.error ?? { message: 'compile failed', line: 0 }}
+        lang={lang}
+        onClose={() => setShowAiFix(false)}
+        onApply={(fixed) => {
+          setShowAiFix(false)
+          setCode(fixed)
+          setParams({})
+          setResult(null)
+          setTimeout(() => runScript(undefined, false, fixed), 80)
+        }}
+      />
+
+      {/* ai explain dialog */}
+      <AiDialog
+        open={showAiExplain}
+        title={t('aiExplainCode', lang)}
+        lang={lang}
+        onClose={() => setShowAiExplain(false)}
+        run={() =>
+          askAI('explain', { code, lang, symbol, interval }).then((r) => {
+            if (r.ok && r.content) return r.content
+            throw new Error(r.error || 'failed')
+          })
+        }
+      />
 
       {/* backtest sheet */}
       <BacktestPanel
