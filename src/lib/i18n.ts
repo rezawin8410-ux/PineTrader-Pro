@@ -10,6 +10,15 @@ const dict = {
   chart: { fa: 'چارت', en: 'Chart' },
   studio: { fa: 'استودیو پاین', en: 'Pine Studio' },
   builder: { fa: 'سازنده ویژوال', en: 'Visual Builder' },
+  // short labels for the tab bars (always fit, never clipped on narrow screens)
+  navChart: { fa: 'چارت', en: 'Chart' },
+  navStudio: { fa: 'استودیو', en: 'Studio' },
+  navBuilder: { fa: 'سازنده', en: 'Builder' },
+  navScreener: { fa: 'اسکرینر', en: 'Screener' },
+  navWatchlist: { fa: 'واچ‌لیست', en: 'Watchlist' },
+  navAi: { fa: 'دستیار AI', en: 'AI' },
+  navAlerts: { fa: 'هشدارها', en: 'Alerts' },
+  navSettings: { fa: 'تنظیمات', en: 'Settings' },
   alerts: { fa: 'هشدارها', en: 'Alerts' },
   watchlist: { fa: 'واچ‌لیست', en: 'Watchlist' },
   settings: { fa: 'تنظیمات', en: 'Settings' },
@@ -251,7 +260,7 @@ const dict = {
   // ai assistant
   ai: { fa: 'دستیار AI', en: 'AI Assistant' },
   aiHello: { fa: 'سلام! من دستیار هوشمند پاین‌تریدر هستم. چه اندیکاتور یا استراتژی‌ای بسازم؟', en: "Hi! I'm the PineTrader AI assistant. What indicator or strategy should I build?" },
-  aiHelloSub: { fa: 'می‌توانم کد بسازم، خطاها را فیکس کنم، کد را توضیح دهم و نتایج بک‌تست را تحلیل کنم.', en: 'I can generate code, fix errors, explain scripts and analyse backtest results.' },
+  aiHelloSub: { fa: 'می‌توانم کد بسازم، خطاها را فیکس کنم، کد را توضیح دهم، بهینه‌سازی کنم، ایده استراتژی بدهم و نتایج بک‌تست را تحلیل کنم.', en: 'I can generate code, fix errors, explain scripts, optimize code, brainstorm strategy ideas and analyse backtests.' },
   aiPlaceholder: { fa: 'مثلاً: یک استراتژی کراس EMA با فیلتر RSI و حد ضرر ATR بساز...', en: 'e.g. Build an EMA cross strategy with RSI filter and ATR stop...' },
   aiSend: { fa: 'ارسال', en: 'Send' },
   aiThinking: { fa: 'دستیار در حال فکر کردن...', en: 'Assistant is thinking...' },
@@ -277,6 +286,11 @@ const dict = {
   aiClear: { fa: 'گفتگوی جدید', en: 'New chat' },
   aiCtx: { fa: 'زمینه', en: 'Context' },
   aiErr: { fa: 'پاسخ AI دریافت نشد — دوباره تلاش کنید', en: 'AI request failed — please retry' },
+  aiQuickReview: { fa: 'بهینه‌سازی کد', en: 'Optimize code' },
+  aiReviewTitle: { fa: 'بهینه‌سازی هوشمند کد', en: 'AI Code Review & Optimize' },
+  aiApplyOptimized: { fa: 'اعمال نسخه بهینه و اجرا', en: 'Apply optimized & run' },
+  aiQuickIdeas: { fa: 'ایده‌ساز استراتژی', en: 'Strategy ideas' },
+  aiIdeasMsg: { fa: '۳ ایده استراتژی متفاوت برای همین نماد بده', en: 'Give me 3 different strategy ideas for this symbol' },
 } as const
 
 export type DictKey = keyof typeof dict

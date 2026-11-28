@@ -245,7 +245,8 @@ function AiDialogInner({
   )
 }
 
-// ---- error-fix dialog: asks AI to fix a failing script, then applies the patch ----
+// ---- error-fix / optimize dialog: asks AI to fix a failing script or optimize an
+// existing one, then applies the patched code to the studio ----
 export function AiFixDialog({
   open,
   code,
@@ -253,6 +254,9 @@ export function AiFixDialog({
   lang,
   onClose,
   onApply,
+  mode = 'fix', // 'fix' = repair compile error · 'review' = review & optimize working code
+  title, // optional custom dialog title (defaults per mode)
+  applyLabel, // optional custom apply-button label (defaults per mode)
 }: {
   open: boolean
   code: string
@@ -260,9 +264,23 @@ export function AiFixDialog({
   lang: Lang
   onClose: () => void
   onApply: (fixedCode: string) => void
+  mode?: 'fix' | 'review'
+  title?: string
+  applyLabel?: string
 }) {
   if (!open) return null
-  return <AiFixDialogInner code={code} error={error} lang={lang} onClose={onClose} onApply={onApply} />
+  return (
+    <AiFixDialogInner
+      code={code}
+      error={error}
+      lang={lang}
+      onClose={onClose}
+      onApply={onApply}
+      mode={mode}
+      title={title}
+      applyLabel={applyLabel}
+    />
+  )
 }
 
 function AiFixDialogInner({
@@ -271,27 +289,37 @@ function AiFixDialogInner({
   lang,
   onClose,
   onApply,
+  mode = 'fix',
+  title,
+  applyLabel,
 }: {
   code: string
   error: { message: string; line: number }
   lang: Lang
   onClose: () => void
   onApply: (fixedCode: string) => void
+  mode?: 'fix' | 'review'
+  title?: string
+  applyLabel?: string
 }) {
   const symbol = useApp((s) => s.symbol)
   const interval = useApp((s) => s.interval)
   const [loading, setLoading] = useState(true)
   const [content, setContent] = useState('')
   const [failed, setFailed] = useState(false)
-  const reqRef = useRef({ code, error, symbol, interval })
+  const reqRef = useRef({ code, error, symbol, interval, mode })
   useEffect(() => {
-    reqRef.current = { code, error, symbol, interval }
+    reqRef.current = { code, error, symbol, interval, mode }
   })
 
   useEffect(() => {
     let alive = true
-    const { code: c, error: e, symbol: sy, interval: iv } = reqRef.current
-    askAI('fix', { lang, code: c, error: e, symbol: sy, interval: iv })
+    const { code: c, error: e, symbol: sy, interval: iv, mode: md } = reqRef.current
+    const req =
+      md === 'review'
+        ? askAI('review', { lang, code: c, symbol: sy, interval: iv })
+        : askAI('fix', { lang, code: c, error: e, symbol: sy, interval: iv })
+    req
       .then((r) => {
         if (!alive) return
         if (r.ok && r.content) setContent(r.content)
@@ -320,7 +348,7 @@ function AiFixDialogInner({
         <div className="mb-2 flex items-center justify-between">
           <h3 className="flex items-center gap-2 text-sm font-bold">
             <Sparkles className="h-4 w-4 text-primary" />
-            {t('aiFixSuggestion', lang)}
+            {title ?? t('aiFixSuggestion', lang)}
           </h3>
           <button onClick={onClose} className="rounded-md p-1.5 hover:bg-secondary">
             ✕
@@ -348,7 +376,7 @@ function AiFixDialogInner({
             className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-primary py-2 text-xs font-bold text-white disabled:opacity-40"
           >
             <Wand2 className="h-3.5 w-3.5" />
-            {t('aiApplyFix', lang)}
+            {applyLabel ?? t('aiApplyFix', lang)}
           </button>
         </div>
       </div>

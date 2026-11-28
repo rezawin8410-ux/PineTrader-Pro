@@ -11,7 +11,7 @@ import { AiContent } from '@/components/panels/AiShared'
 import { t } from '@/lib/i18n'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { Send, Sparkles, Eraser, Loader2, Wand2, BookOpen, Bug, GraduationCap } from 'lucide-react'
+import { Send, Sparkles, Eraser, Loader2, Wand2, BookOpen, Bug, GraduationCap, Lightbulb, Gauge } from 'lucide-react'
 
 export function AIPanel() {
   const lang = useApp((s) => s.lang)
@@ -32,7 +32,10 @@ export function AIPanel() {
 
   const push = (m: AiMsg) => setMsgs((prev) => [...prev, m])
 
-  const runAi = async (mode: 'generate' | 'fix' | 'explain' | 'coach' | 'chat', payload: Record<string, unknown>) => {
+  const runAi = async (
+    mode: 'generate' | 'fix' | 'explain' | 'coach' | 'chat' | 'review' | 'ideas',
+    payload: Record<string, unknown>
+  ) => {
     setBusy(true)
     const res = await askAI(mode, { lang, symbol, interval, history: msgs.slice(-8), ...payload })
     setBusy(false)
@@ -119,10 +122,26 @@ export function AIPanel() {
     })
   }
 
+  const actReview = () => {
+    if (!studioCode.trim()) {
+      toast.error(t('aiNoScript', lang))
+      return
+    }
+    push({ role: 'user', content: t('aiQuickReview', lang) })
+    runAi('review', { code: studioCode })
+  }
+
+  const actIdeas = () => {
+    push({ role: 'user', content: `${t('aiQuickIdeas', lang)} — ${t('aiIdeasMsg', lang)}` })
+    runAi('ideas', {})
+  }
+
   const QUICKS = [
     { id: 'build', icon: <Wand2 className="h-3 w-3" />, label: t('aiQuickBuild', lang), fn: actBuild },
     { id: 'explain', icon: <BookOpen className="h-3 w-3" />, label: t('aiQuickExplain', lang), fn: actExplain },
     { id: 'fix', icon: <Bug className="h-3 w-3" />, label: t('aiQuickFix', lang), fn: actFix },
+    { id: 'review', icon: <Gauge className="h-3 w-3" />, label: t('aiQuickReview', lang), fn: actReview },
+    { id: 'ideas', icon: <Lightbulb className="h-3 w-3" />, label: t('aiQuickIdeas', lang), fn: actIdeas },
     { id: 'coach', icon: <GraduationCap className="h-3 w-3" />, label: t('aiQuickCoach', lang), fn: actCoach },
   ]
 

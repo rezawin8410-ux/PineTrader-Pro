@@ -6,7 +6,7 @@ export interface AiMsg {
   content: string
 }
 
-export type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat'
+export type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat' | 'review' | 'ideas'
 
 export async function askAI(
   mode: AiMode,

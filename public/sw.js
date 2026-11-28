@@ -1,5 +1,5 @@
 // PineTrader Pro service worker — cache-first for static, network-first for pages
-const CACHE = 'pinetrader-v1'
+const CACHE = 'pinetrader-v2'
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -32,12 +32,15 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.origin !== self.location.origin) return
 
   // static assets (Next hashed chunks, fonts, icons): cache-first
+  // never cache the service worker itself, the manifest or robots — they must always be fresh
   if (
-    url.pathname.startsWith('/_next/static/') ||
-    url.pathname.startsWith('/icons/') ||
-    url.pathname.endsWith('.woff2') ||
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.js')
+    url.pathname !== '/sw.js' &&
+    url.pathname !== '/manifest.json' &&
+    (url.pathname.startsWith('/_next/static/') ||
+      url.pathname.startsWith('/icons/') ||
+      url.pathname.endsWith('.woff2') ||
+      url.pathname.endsWith('.css') ||
+      url.pathname.endsWith('.js'))
   ) {
     event.respondWith(
       caches.match(req).then(

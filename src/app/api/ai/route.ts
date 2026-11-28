@@ -1,5 +1,6 @@
 // AI assistant endpoint — Pine script generation, error fixing, code explanation,
-// strategy coaching, market-scan interpretation and free chat.
+// code review/optimization, strategy idea brainstorming, strategy coaching,
+// market-scan interpretation and free chat.
 // Uses z-ai-web-dev-sdk (server side only).
 import { NextRequest, NextResponse } from 'next/server'
 import ZAI from 'z-ai-web-dev-sdk'
@@ -8,7 +9,7 @@ import type { Bar } from '@/lib/pine/types'
 
 export const maxDuration = 300
 
-type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat'
+type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat' | 'review' | 'ideas'
 
 interface ChatMsg {
   role: 'user' | 'assistant'
@@ -73,6 +74,24 @@ Return: 1) one \`\`\`pine block with the FULL corrected script (same behaviour, 
       return `Explain this Pine script to the user, briefly and clearly, line-group by line-group (not every trivial line). Mention what inputs/params exist and what gets plotted. No full-code block needed; you may quote short fragments inline.
 SCRIPT:
 ${String(p.code || '')}`
+    case 'review':
+      return `Review and OPTIMIZE this Pine script that runs in the app's subset interpreter. Act as a strict senior Pine developer doing a code review.
+SCRIPT:
+${String(p.code || '')}
+${ctx}
+Return, in this exact order:
+1) a 1-2 line verdict (what the script does + overall quality)
+2) "**Issues**" — prioritised bullet list: correctness bugs, repainting/lookahead traps, missing edge cases (na handling, division by zero), performance waste, dialect compatibility risks, missing risk management. Each bullet: the problem, why it matters, and the fix. If the script is already good, say so honestly instead of inventing problems.
+3) one \`\`\`pine block with the FULL improved script — same behaviour unless the change is a clear improvement; every ta./math./str./color./input. call must keep its namespace prefix; must compile in the subset dialect
+4) "**What changed**" — short bullets of the concrete diffs you made.`
+    case 'ideas':
+      return `Brainstorm ${'`'}3${'`'} DISTINCT, CONCRETE, tradeable strategy ideas for ${p.symbol || 'BTCUSDT'} on the ${p.interval || '1h'} timeframe (Binance spot crypto). The ideas must use genuinely different edge families — e.g. (a) trend-following/pullback, (b) mean-reversion from extremes, (c) volatility-breakout or volume/momentum — not three RSI/EMA clones.
+For EACH idea output exactly:
+- "**Idea N — <short name>**" heading
+- 2-3 bullets: the edge/logic, entry rule, exit/risk rule (stop via ta.atr or percent, plus take-profit or trailing)
+- one COMPLETE \`\`\`pine strategy script implementing it (must call strategy.entry and strategy.exit/close, every parameter exposed via input.*, under ~90 lines, must compile in the subset dialect on the first try)
+${ctx}
+Keep prose tight; the three scripts are the deliverable.`
     case 'coach': {
       const s = p.stats as Record<string, unknown> | undefined
       return `You are a quant coach. Analyse this strategy backtest (Binance ${p.symbol}, ${p.interval}, commission ${(Number(p.commissionPct) || 0).toFixed(2)}%, slippage ${(Number(p.slippagePct) || 0).toFixed(2)}%, position mode ${String(p.positionMode)}, position value ${String(p.positionValue)}):
@@ -149,6 +168,19 @@ function extractPineCode(text: string): string | null {
   return fallback
 }
 
+// every pine block in a reply (idea generator returns several scripts)
+function extractAllPineCodes(text: string): string[] {
+  const re = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g
+  const out: string[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const lang = (m[1] || '').toLowerCase()
+    const code = (m[2] ?? '').trim()
+    if (lang === 'pine' || lang === 'pinescript' || code.includes('//@version=5')) out.push(code)
+  }
+  return out
+}
+
 function validatePine(code: string): { message: string; line: number } | null {
   try {
     const res = runPineScript(code, TEST_BARS, { symbol: 'BTCUSDT', timeFrame: '1h' })
@@ -188,7 +220,7 @@ Formatting rules for your answer:
 
     // self-healing loop: compile-check produced scripts, auto-repair once if broken
     let finalContent = content
-    if (mode === 'generate' || mode === 'fix') {
+    if (mode === 'generate' || mode === 'fix' || mode === 'review') {
       const pine = extractPineCode(content)
       if (pine) {
         const err = validatePine(pine)
@@ -209,6 +241,33 @@ Return: 1) one \`\`\`pine block with the FULL corrected script (same behaviour),
           } catch {
             // keep original content — client offers manual "Fix with AI"
           }
+        }
+      }
+    } else if (mode === 'ideas') {
+      // multi-script healing: validate every ```pine block, one repair round for the failures
+      const bad = extractAllPineCodes(content).filter((b) => validatePine(b) !== null)
+      if (bad.length > 0) {
+        const details = bad
+          .map((b) => {
+            const e = validatePine(b)
+            return `---\nERROR: ${e?.message} (line ${e?.line})\n${b}`
+          })
+          .join('\n')
+        try {
+          const repaired = await callLLM([
+            ...messages,
+            { role: 'assistant', content: finalContent.slice(0, 6000) },
+            {
+              role: 'user',
+              content: `${bad.length} of the scripts you returned failed to compile in the app's subset interpreter.
+${details}
+Return the FULL corrected versions of ONLY those scripts, each still in its own \`\`\`pine block, same order. Re-check: every ta./math./str./color./input. call needs its namespace prefix; no request.security, no arrays, no switch/while/varip/labels.`,
+            },
+          ])
+          const rbBad = extractAllPineCodes(repaired).filter((b) => validatePine(b) !== null)
+          if (rbBad.length < bad.length) finalContent = repaired
+        } catch {
+          // keep original — each code card still offers "Fix with AI" on failure
         }
       }
     }

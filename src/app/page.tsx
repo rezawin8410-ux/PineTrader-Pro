@@ -55,14 +55,14 @@ export default function Home() {
   }, [])
 
   const labels: Record<Tab, string> = {
-    chart: t('chart', lang),
-    studio: t('studio', lang),
-    builder: t('builder', lang),
-    screener: t('screener', lang),
-    alerts: t('alerts', lang),
-    watchlist: t('watchlist', lang),
-    ai: t('ai', lang),
-    settings: t('settings', lang),
+    chart: t('navChart', lang),
+    studio: t('navStudio', lang),
+    builder: t('navBuilder', lang),
+    screener: t('navScreener', lang),
+    alerts: t('navAlerts', lang),
+    watchlist: t('navWatchlist', lang),
+    ai: t('navAi', lang),
+    settings: t('navSettings', lang),
   }
 
   return (
@@ -141,19 +141,19 @@ export default function Home() {
         )}
       </main>
 
-      {/* bottom nav (mobile) */}
-      <nav className="safe-bottom flex h-14 shrink-0 items-stretch overflow-x-auto border-t border-border bg-card md:hidden">
+      {/* bottom nav (mobile) — all 8 tabs shrink-to-fit, never clipped off-screen */}
+      <nav className="safe-bottom grid h-14 shrink-0 grid-cols-8 border-t border-border bg-card md:hidden">
         {TABS.map((tb) => (
           <button
             key={tb.id}
             onClick={() => setTab(tb.id)}
             className={cn(
-              'flex min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 transition-colors',
+              'flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 transition-colors',
               tab === tb.id ? 'text-primary' : 'text-muted-foreground'
             )}
           >
             {tb.icon}
-            <span className="max-w-[52px] truncate px-0.5 text-[8px] font-medium leading-none">{labels[tb.id]}</span>
+            <span className="w-full truncate text-center text-[8px] font-medium leading-none">{labels[tb.id]}</span>
             <span
               className={cn('h-0.5 w-4 rounded-full transition-colors', tab === tb.id ? 'bg-primary' : 'bg-transparent')}
             />

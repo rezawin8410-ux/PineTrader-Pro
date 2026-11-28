@@ -1,0 +1,950 @@
+     1→'use client'
+     2→
+     3→// Pine Studio — code editor, params panel, console, save, add to chart,
+     4→// language dictionary, debug panel, import/export, version history
+     5→import { useCallback, useEffect, useRef, useState } from 'react'
+     6→import { useApp } from '@/lib/store/app'
+     7→import { useKlines } from '@/lib/store/klines'
+     8→import { runPineScript } from '@/lib/pine/engine'
+     9→import { PINE_TEMPLATES, STARTER_SCRIPT, TEMPLATE_CATEGORIES } from '@/lib/pine/examples'
+    10→import { PINE_REFERENCE, REF_GROUPS } from '@/lib/pine/reference'
+    11→import type { RunResult, InputDesc } from '@/lib/pine/types'
+    12→import { PineEditor } from '@/components/PineEditor'
+    13→import { BacktestPanel } from '@/components/panels/BacktestPanel'
+    14→import { AiDialog, AiFixDialog } from '@/components/panels/AiShared'
+    15→import { askAI } from '@/lib/ai'
+    16→import { t } from '@/lib/i18n'
+    17→import { toast } from 'sonner'
+    18→import { cn } from '@/lib/utils'
+    19→import {
+    20→  Play,
+    21→  Save,
+    22→  Plus,
+    23→  Layers,
+    24→  Loader2,
+    25→  ChevronDown,
+    26→  ChevronUp,
+    27→  Trash2,
+    28→  FileCode,
+    29→  Bot,
+    30→  BookOpen,
+    31→  Bug,
+    32→  Upload,
+    33→  Download,
+    34→  History,
+    35→  RotateCcw,
+    36→  Search,
+    37→  Sparkles,
+    38→  Wrench,
+    39→} from 'lucide-react'
+    40→
+    41→interface SavedScript {
+    42→  id: string
+    43→  name: string
+    44→  type: string
+    45→  updatedAt: string
+    46→}
+    47→
+    48→interface ScriptVersion {
+    49→  id: string
+    50→  createdAt: string
+    51→  preview: string
+    52→}
+    53→
+    54→export function PineStudio() {
+    55→  const lang = useApp((s) => s.lang)
+    56→  const theme = useApp((s) => s.theme)
+    57→  const symbol = useApp((s) => s.symbol)
+    58→  const interval = useApp((s) => s.interval)
+    59→  const addIndicator = useApp((s) => s.addIndicator)
+    60→  const setStudioCodeStore = useApp((s) => s.setStudioCode)
+    61→  const setStudioErrorStore = useApp((s) => s.setStudioError)
+    62→  const studioCodeStore = useApp((s) => s.studioCode)
+    63→  const aiStudioCode = useApp((s) => s.aiStudioCode)
+    64→  const { bars } = useKlines(symbol, interval, 500, false)
+    65→
+    66→  const [code, setCodeState] = useState(() => studioCodeStore || STARTER_SCRIPT)
+    67→  const [name, setName] = useState('My Indicator')
+    68→  const [scriptId, setScriptId] = useState<string | null>(null)
+    69→  const [result, setResult] = useState<RunResult | null>(null)
+    70→  const [params, setParams] = useState<Record<number, number | boolean | string>>({})
+    71→  const [savedList, setSavedList] = useState<SavedScript[]>([])
+    72→  const [running, setRunning] = useState(false)
+    73→  const [showParams, setShowParams] = useState(true)
+    74→  const [showScripts, setShowScripts] = useState(false)
+    75→  const [tplCategory, setTplCategory] = useState<string>('all')
+    76→  const [tplSearch, setTplSearch] = useState('')
+    77→  const [showBacktest, setShowBacktest] = useState(false)
+    78→  const [saveName, setSaveName] = useState('')
+    79→  const [showSaveDialog, setShowSaveDialog] = useState(false)
+    80→  const [showDict, setShowDict] = useState(false)
+    81→  const [dictSearch, setDictSearch] = useState('')
+    82→  const [dictGroup, setDictGroup] = useState<string>('all')
+    83→  const [showDebug, setShowDebug] = useState(false)
+    84→  const [showVersions, setShowVersions] = useState(false)
+    85→  const [versions, setVersions] = useState<ScriptVersion[]>([])
+    86→  const [showAiFix, setShowAiFix] = useState(false)
+    87→  const [showAiExplain, setShowAiExplain] = useState(false)
+    88→  const fileInputRef = useRef<HTMLInputElement>(null)
+    89→  const showDebugRef = useRef(false)
+    90→  useEffect(() => {
+    91→    showDebugRef.current = showDebug
+    92→  }, [showDebug])
+    93→
+    94→  // sync editor code with the global store (AI assistant reads it; survives tab switches)
+    95→  const codeRef = useRef(code)
+    96→  useEffect(() => {
+    97→    codeRef.current = code
+    98→  })
+    99→  const setCode = useCallback(
+   100→    (c: string | ((prev: string) => string)) => {
+   101→      const next = typeof c === 'function' ? c(codeRef.current) : c
+   102→      codeRef.current = next
+   103→      setCodeState(next)
+   104→      setStudioCodeStore(next)
+   105→    },
+   106→    [setStudioCodeStore]
+   107→  )
+   108→
+   109→  const refreshSaved = useCallback(() => {
+   110→    fetch('/api/scripts')
+   111→      .then((r) => r.json())
+   112→      .then((j) => setSavedList(j.data || []))
+   113→      .catch(() => {})
+   114→  }, [])
+   115→
+   116→  useEffect(() => {
+   117→    refreshSaved()
+   118→  }, [refreshSaved])
+   119→
+   120→  const runScript = useCallback(
+   121→    (overrides?: Record<number, number | boolean | string>, debug?: boolean, codeOverride?: string) => {
+   122→      const withDebug = debug ?? showDebugRef.current
+   123→      if (!bars.length) {
+   124→        toast.error(lang === 'fa' ? 'دیتای چارت هنوز بارگذاری نشده' : 'Chart data not loaded yet')
+   125→        return
+   126→      }
+   127→      setRunning(true)
+   128→      // let UI update before heavy sync work
+   129→      setTimeout(() => {
+   130→        const res = runPineScript(codeOverride ?? code, bars, {
+   131→          symbol,
+   132→          timeFrame: interval,
+   133→          paramOverrides: overrides ?? params,
+   134→          debug: withDebug,
+   135→        })
+   136→        setResult(res)
+   137→        setStudioErrorStore(res.ok ? null : `${res.error?.message} (line ${res.error?.line})`)
+   138→        setRunning(false)
+   139→        if (!res.ok) {
+   140→          setShowParams(false)
+   141→        } else {
+   142→          // merge discovered inputs into params state
+   143→          const next = { ...params }
+   144→          let changed = false
+   145→          for (const inp of res.inputs) {
+   146→            if (!(inp.id in next)) {
+   147→              next[inp.id] = inp.defval
+   148→              changed = true
+   149→            }
+   150→          }
+   151→          if (changed) setParams(next)
+   152→        }
+   153→      }, 30)
+   154→    },
+   155→    [bars, code, symbol, interval, params, lang, setStudioErrorStore]
+   156→  )
+   157→
+   158→  // ---- AI handoff: code generated/fixed in the AI panel lands here ----
+   159→  const handoffRef = useRef(runScript)
+   160→  useEffect(() => {
+   161→    handoffRef.current = runScript
+   162→  })
+   163→  const barsRef = useRef(bars)
+   164→  useEffect(() => {
+   165→    barsRef.current = bars
+   166→  })
+   167→  useEffect(() => {
+   168→    if (!aiStudioCode) return
+   169→    const nonce = aiStudioCode.nonce
+   170→    // deferred so the effect does not synchronously setState (react-hooks/set-state-in-effect)
+   171→    const id = setTimeout(() => {
+   172→      const fresh = useApp.getState().aiStudioCode
+   173→      if (!fresh || fresh.nonce !== nonce) return
+   174→      setCode(fresh.code)
+   175→      setScriptId(null)
+   176→      setParams({})
+   177→      setResult(null)
+   178→      toast.success(lang === 'fa' ? 'کد AI در استودیو بارگذاری شد' : 'AI code loaded into Studio')
+   179→      // bars may still be loading on a fresh mount — poll briefly, then auto-run
+   180→      const tryRun = (n: number) => {
+   181→        if (barsRef.current.length) handoffRef.current(undefined, false, fresh.code)
+   182→        else if (n < 40) setTimeout(() => tryRun(n + 1), 250)
+   183→      }
+   184→      tryRun(0)
+   185→    }, 60)
+   186→    return () => clearTimeout(id)
+   187→  }, [aiStudioCode?.nonce])
+   188→
+   189→  const onParamChange = (inp: InputDesc, value: number | boolean | string) => {
+   190→    const next = { ...params, [inp.id]: value }
+   191→    setParams(next)
+   192→    if (bars.length) {
+   193→      const res = runPineScript(code, bars, { symbol, timeFrame: interval, paramOverrides: next, debug: showDebug })
+   194→      setResult(res)
+   195→    }
+   196→  }
+   197→
+   198→  const addToChart = () => {
+   199→    if (!result?.ok) {
+   200→      runScript()
+   201→      toast.info(lang === 'fa' ? 'ابتدا اسکریپت اجرا شد' : 'Script was run first')
+   202→      return
+   203→    }
+   204→    if (!result.ok) return
+   205→    addIndicator(result.meta.shortTitle || result.meta.title, code, { ...params })
+   206→    toast.success(lang === 'fa' ? 'روی چارت فعال شد — تب چارت را ببینید' : 'Added to chart — check the Chart tab')
+   207→  }
+   208→
+   209→  const saveScript = async () => {
+   210→    const finalName = (saveName || name).trim() || 'Untitled'
+   211→    try {
+   212→      if (scriptId) {
+   213→        await fetch(`/api/scripts/${scriptId}`, {
+   214→          method: 'PUT',
+   215→          headers: { 'content-type': 'application/json' },
+   216→          body: JSON.stringify({ name: finalName, code, type: result?.meta.kind === 'strategy' ? 'strategy' : 'indicator' }),
+   217→        })
+   218→        toast.success(t('saved', lang))
+   219→      } else {
+   220→        const res = await fetch('/api/scripts', {
+   221→          method: 'POST',
+   222→          headers: { 'content-type': 'application/json' },
+   223→          body: JSON.stringify({ name: finalName, code, type: result?.meta.kind === 'strategy' ? 'strategy' : 'indicator' }),
+   224→        })
+   225→        const j = await res.json()
+   226→        if (j.data?.id) setScriptId(j.data.id)
+   227→        toast.success(t('saved', lang))
+   228→      }
+   229→      setName(finalName)
+   230→      setShowSaveDialog(false)
+   231→      refreshSaved()
+   232→    } catch {
+   233→      toast.error(t('error', lang))
+   234→    }
+   235→  }
+   236→
+   237→  const loadSaved = async (s: SavedScript) => {
+   238→    try {
+   239→      const res = await fetch(`/api/scripts/${s.id}`)
+   240→      const j = await res.json()
+   241→      if (j.data) {
+   242→        setCode(j.data.code)
+   243→        setName(j.data.name)
+   244→        setScriptId(j.data.id)
+   245→        setParams({})
+   246→        setResult(null)
+   247→        setShowScripts(false)
+   248→      }
+   249→    } catch {}
+   250→  }
+   251→
+   252→  const deleteSaved = async (s: SavedScript) => {
+   253→    if (!confirm(t('confirmDelete', lang))) return
+   254→    await fetch(`/api/scripts/${s.id}`, { method: 'DELETE' })
+   255→    if (scriptId === s.id) setScriptId(null)
+   256→    refreshSaved()
+   257→  }
+   258→
+   259→  const newScript = () => {
+   260→    setCode(STARTER_SCRIPT)
+   261→    setName('My Indicator')
+   262→    setScriptId(null)
+   263→    setParams({})
+   264→    setResult(null)
+   265→  }
+   266→
+   267→  const loadTemplate = (id: string) => {
+   268→    const tpl = PINE_TEMPLATES.find((x) => x.id === id)
+   269→    if (!tpl) return
+   270→    setCode(tpl.code)
+   271→    setName(tpl.name)
+   272→    setScriptId(null)
+   273→    setParams({})
+   274→    setResult(null)
+   275→    setShowScripts(false)
+   276→  }
+   277→
+   278→  // ---- import / export ----
+   279→  const exportScript = () => {
+   280→    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' })
+   281→    const a = document.createElement('a')
+   282→    a.href = URL.createObjectURL(blob)
+   283→    a.download = `${(name || 'script').replace(/\s+/g, '-').toLowerCase()}.pine`
+   284→    a.click()
+   285→    URL.revokeObjectURL(a.href)
+   286→  }
+   287→
+   288→  const importFile = async (file: File) => {
+   289→    try {
+   290→      const text = await file.text()
+   291→      setCode(text)
+   292→      setName(file.name.replace(/\.(pine|txt)$/i, ''))
+   293→      setScriptId(null)
+   294→      setParams({})
+   295→      setResult(null)
+   296→      toast.success(t('imported', lang))
+   297→    } catch {
+   298→      toast.error(t('error', lang))
+   299→    }
+   300→  }
+   301→
+   302→  // ---- versions ----
+   303→  const openVersions = async () => {
+   304→    if (!scriptId) return
+   305→    setShowVersions(true)
+   306→    try {
+   307→      const r = await fetch(`/api/scripts/${scriptId}/versions`).then((x) => x.json())
+   308→      setVersions(r.data || [])
+   309→    } catch {}
+   310→  }
+   311→
+   312→  const restoreVersion = async (v: ScriptVersion) => {
+   313→    if (!scriptId) return
+   314→    try {
+   315→      const r = await fetch(`/api/scripts/${scriptId}/versions`, {
+   316→        method: 'POST',
+   317→        headers: { 'content-type': 'application/json' },
+   318→        body: JSON.stringify({ versionId: v.id }),
+   319→      }).then((x) => x.json())
+   320→      if (r.data?.code) {
+   321→        setCode(r.data.code)
+   322→        setResult(null)
+   323→        setParams({})
+   324→        setShowVersions(false)
+   325→        toast.success(t('restored', lang))
+   326→      }
+   327→    } catch {}
+   328→  }
+   329→
+   330→  // ---- dictionary insert ----
+   331→  const insertIntoCode = (text: string) => {
+   332→    setCode((prev) => prev + (prev.endsWith('\n') ? '' : '\n') + text + '\n')
+   333→  }
+   334→
+   335→  const errorLine = result?.error?.line ?? 0
+   336→  const filteredDict = PINE_REFERENCE.filter((e) => {
+   337→    if (dictGroup !== 'all' && e.group !== dictGroup) return false
+   338→    if (!dictSearch) return true
+   339→    const q = dictSearch.toLowerCase()
+   340→    return e.name.toLowerCase().includes(q) || e.desc.toLowerCase().includes(q) || e.descFa.includes(dictSearch)
+   341→  })
+   342→  const filteredTemplates = PINE_TEMPLATES.filter((tp) => {
+   343→    if (tplCategory !== 'all' && tp.category !== tplCategory) return false
+   344→    if (!tplSearch) return true
+   345→    const q = tplSearch.toLowerCase()
+   346→    return tp.name.toLowerCase().includes(q) || tp.nameFa.includes(tplSearch)
+   347→  })
+   348→
+   349→  return (
+   350→    <div className="flex h-full flex-col gap-2 overflow-hidden p-2">
+   351→      {/* toolbar */}
+   352→      <div className="flex flex-wrap items-center gap-1.5">
+   353→        <button
+   354→          onClick={() => setShowScripts((v) => !v)}
+   355→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   356→        >
+   357→          <FileCode className="h-3.5 w-3.5" />
+   358→          {t('templates', lang)} ({PINE_TEMPLATES.length})
+   359→          {showScripts ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+   360→        </button>
+   361→        <button
+   362→          onClick={newScript}
+   363→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   364→        >
+   365→          <Plus className="h-3.5 w-3.5" />
+   366→          {t('newScript', lang)}
+   367→        </button>
+   368→        <button
+   369→          onClick={() => {
+   370→            setSaveName(name)
+   371→            setShowSaveDialog(true)
+   372→          }}
+   373→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   374→        >
+   375→          <Save className="h-3.5 w-3.5" />
+   376→          {scriptId ? t('save', lang) : t('saveAs', lang)}
+   377→        </button>
+   378→        <button
+   379→          onClick={() => runScript()}
+   380→          disabled={running}
+   381→          className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50"
+   382→        >
+   383→          {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+   384→          {t('run', lang)}
+   385→        </button>
+   386→        <button
+   387→          onClick={addToChart}
+   388→          className="flex h-8 items-center gap-1.5 rounded-md bg-green-600 px-2.5 text-xs font-medium text-white hover:bg-green-600/90"
+   389→        >
+   390→          <Layers className="h-3.5 w-3.5" />
+   391→          {t('addToChart', lang)}
+   392→        </button>
+   393→        {result?.ok && result.meta.kind === 'strategy' && (
+   394→          <button
+   395→            onClick={() => setShowBacktest(true)}
+   396→            className="flex h-8 items-center gap-1.5 rounded-md bg-orange-600 px-2.5 text-xs font-medium text-white hover:bg-orange-600/90"
+   397→          >
+   398→            <Bot className="h-3.5 w-3.5" />
+   399→            {t('backtest', lang)}
+   400→          </button>
+   401→        )}
+   402→        {/* tools menu */}
+   403→        <button
+   404→          onClick={() => setShowDict(true)}
+   405→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   406→          title={t('dictionaryHint', lang)}
+   407→        >
+   408→          <BookOpen className="h-3.5 w-3.5" />
+   409→          {t('dictionary', lang)}
+   410→        </button>
+   411→        <button
+   412→          onClick={() => {
+   413→            setShowDebug((v) => !v)
+   414→            if (!showDebug) runScript(undefined, true)
+   415→          }}
+   416→          className={cn(
+   417→            'flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium',
+   418→            showDebug ? 'bg-yellow-600 text-white' : 'bg-secondary hover:bg-secondary/70'
+   419→          )}
+   420→        >
+   421→          <Bug className="h-3.5 w-3.5" />
+   422→          {t('debug', lang)}
+   423→        </button>
+   424→        <button
+   425→          onClick={() => setShowAiExplain(true)}
+   426→          disabled={!code.trim()}
+   427→          className="flex h-8 items-center gap-1.5 rounded-md bg-violet-600 px-2.5 text-xs font-medium text-white hover:bg-violet-600/90 disabled:opacity-50"
+   428→          title={t('aiExplainCode', lang)}
+   429→        >
+   430→          <Sparkles className="h-3.5 w-3.5" />
+   431→          {t('aiExplainCode', lang)}
+   432→        </button>
+   433→        <button
+   434→          onClick={() => fileInputRef.current?.click()}
+   435→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   436→        >
+   437→          <Upload className="h-3.5 w-3.5" />
+   438→          {t('importScript', lang)}
+   439→        </button>
+   440→        <input
+   441→          ref={fileInputRef}
+   442→          type="file"
+   443→          accept=".pine,.txt,.pine"
+   444→          className="hidden"
+   445→          onChange={(e) => {
+   446→            const f = e.target.files?.[0]
+   447→            if (f) importFile(f)
+   448→            e.target.value = ''
+   449→          }}
+   450→        />
+   451→        <button
+   452→          onClick={exportScript}
+   453→          className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   454→        >
+   455→          <Download className="h-3.5 w-3.5" />
+   456→          {t('exportScript', lang)}
+   457→        </button>
+   458→        {scriptId && (
+   459→          <button
+   460→            onClick={openVersions}
+   461→            className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
+   462→          >
+   463→            <History className="h-3.5 w-3.5" />
+   464→            {t('versionHistory', lang)}
+   465→          </button>
+   466→        )}
+   467→        <span className="ms-auto rounded bg-secondary px-2 py-1 text-[11px] text-muted-foreground" dir="ltr">
+   468→          {name} · {symbol} · {interval}
+   469→        </span>
+   470→      </div>
+   471→
+   472→      {/* templates drawer */}
+   473→      {showScripts && (
+   474→        <div className="max-h-52 overflow-y-auto rounded-lg bg-card p-2">
+   475→          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+   476→            <div className="relative">
+   477→              <Search className="absolute start-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+   478→              <input
+   479→                value={tplSearch}
+   480→                onChange={(e) => setTplSearch(e.target.value)}
+   481→                placeholder={t('searchFn', lang)}
+   482→                className="h-7 w-36 rounded bg-secondary ps-7 text-[11px] outline-none"
+   483→              />
+   484→            </div>
+   485→            <button
+   486→              onClick={() => setTplCategory('all')}
+   487→              className={cn(
+   488→                'rounded px-2 py-1 text-[10px] font-medium',
+   489→                tplCategory === 'all' ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground'
+   490→              )}
+   491→            >
+   492→              {t('all', lang)}
+   493→            </button>
+   494→            {TEMPLATE_CATEGORIES.map((c) => (
+   495→              <button
+   496→                key={c.id}
+   497→                onClick={() => setTplCategory(c.id)}
+   498→                className={cn(
+   499→                  'rounded px-2 py-1 text-[10px] font-medium',
+   500→                  tplCategory === c.id ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground'
+   501→                )}
+   502→              >
+   503→                {lang === 'fa' ? c.labelFa : c.label}
+   504→              </button>
+   505→            ))}
+   506→          </div>
+   507→          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4">
+   508→            {filteredTemplates.map((tpl) => (
+   509→              <button
+   510→                key={tpl.id}
+   511→                onClick={() => loadTemplate(tpl.id)}
+   512→                className="rounded-md bg-secondary/60 p-2 text-start transition-colors hover:bg-secondary"
+   513→              >
+   514→                <span className="block truncate text-[11px] font-semibold">{lang === 'fa' ? tpl.nameFa : tpl.name}</span>
+   515→                <span className="text-[9px] text-muted-foreground">{tpl.kind} · {tpl.category}</span>
+   516→              </button>
+   517→            ))}
+   518→          </div>
+   519→          {savedList.length > 0 && (
+   520→            <div className="mt-2 border-t border-border pt-2">
+   521→              <p className="mb-1.5 text-[10px] font-medium text-muted-foreground">{t('savedScripts', lang)}</p>
+   522→              <div className="flex flex-wrap gap-1.5">
+   523→                {savedList.map((s) => (
+   524→                  <span
+   525→                    key={s.id}
+   526→                    className="flex items-center gap-1 rounded-md bg-secondary px-2 py-1 text-[11px]"
+   527→                  >
+   528→                    <button onClick={() => loadSaved(s)} className="hover:text-primary">
+   529→                      {s.name}
+   530→                    </button>
+   531→                    <button onClick={() => deleteSaved(s)} className="text-muted-foreground hover:text-destructive">
+   532→                      <Trash2 className="h-3 w-3" />
+   533→                    </button>
+   534→                  </span>
+   535→                ))}
+   536→              </div>
+   537→            </div>
+   538→          )}
+   539→        </div>
+   540→      )}
+   541→
+   542→      {/* params panel */}
+   543→      {result?.ok && result.inputs.length > 0 && (
+   544→        <div className="rounded-lg bg-card p-2.5">
+   545→          <button
+   546→            onClick={() => setShowParams((v) => !v)}
+   547→            className="flex w-full items-center justify-between text-xs font-semibold"
+   548→          >
+   549→            <span>
+   550→              {t('params', lang)} ({result.inputs.length})
+   551→            </span>
+   552→            {showParams ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+   553→          </button>
+   554→          {showParams && (
+   555→            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+   556→              {result.inputs.map((inp) => (
+   557→                <ParamControl key={inp.id} inp={inp} value={params[inp.id]} onChange={(v) => onParamChange(inp, v)} lang={lang} />
+   558→              ))}
+   559→            </div>
+   560→          )}
+   561→        </div>
+   562→      )}
+   563→
+   564→      {/* editor */}
+   565→      <div className="min-h-0 flex-1 overflow-hidden">
+   566→        <PineEditor value={code} onChange={setCode} minHeight="100%" theme={theme} />
+   567→      </div>
+   568→
+   569→      {/* debug panel */}
+   570→      {showDebug && (
+   571→        <div className="max-h-40 shrink-0 overflow-y-auto rounded-lg border border-yellow-600/30 bg-yellow-500/5 p-2">
+   572→          <p className="mb-1.5 text-[10px] font-bold text-yellow-500">
+   573→            {t('debugVars', lang)} — {t('debugHint', lang)}
+   574→          </p>
+   575→          {result?.ok && result.debugVars && result.debugVars.length > 0 ? (
+   576→            <table className="w-full text-[10px] tabular-nums" dir="ltr">
+   577→              <thead className="text-muted-foreground">
+   578→                <tr>
+   579→                  <th className="p-1 text-start font-medium">{t('variable', lang)}</th>
+   580→                  <th className="p-1 text-start font-medium">var</th>
+   581→                  <th className="p-1 text-end font-medium">{t('lastValue', lang)}</th>
+   582→                  <th className="p-1 text-end font-medium">{t('minMax', lang)}</th>
+   583→                  <th className="p-1 text-start font-medium">sparkline</th>
+   584→                </tr>
+   585→              </thead>
+   586→              <tbody>
+   587→                {result.debugVars.slice(0, 24).map((v) => {
+   588→                  const nums = v.series.filter((x): x is number => x !== null && Number.isFinite(x))
+   589→                  const min = nums.length ? Math.min(...nums) : null
+   590→                  const max = nums.length ? Math.max(...nums) : null
+   591→                  const range = max !== null && min !== null ? max - min || 1 : 1
+   592→                  const spark = v.series
+   593→                    .map((x, i) => {
+   594→                      if (x === null || !Number.isFinite(x)) return null
+   595→                      const px = (i / Math.max(1, v.series.length - 1)) * 80
+   596→                      const py = 14 - ((x - (min ?? 0)) / range) * 12
+   597→                      return `${px.toFixed(1)},${py.toFixed(1)}`
+   598→                    })
+   599→                    .filter(Boolean)
+   600→                    .join(' ')
+   601→                  return (
+   602→                    <tr key={v.name} className="border-t border-border/50">
+   603→                      <td className="p-1 font-mono text-yellow-400">{v.name}</td>
+   604→                      <td className="p-1 text-muted-foreground">{v.isVar ? 'var' : ''}</td>
+   605→                      <td className="p-1 text-end font-medium">
+   606→                        {typeof v.last === 'number'
+   607→                          ? v.last.toPrecision(6)
+   608→                          : v.last !== null && typeof v.last === 'object' && '__source' in v.last
+   609→                            ? String((v.last as { __source: string }).__source)
+   610→                            : String(v.last ?? 'na')}
+   611→                      </td>
+   612→                      <td className="p-1 text-end text-muted-foreground">
+   613→                        {min !== null ? `${min.toPrecision(4)} / ${max?.toPrecision(4)}` : '—'}
+   614→                      </td>
+   615→                      <td className="p-1">
+   616→                        <svg width="80" height="14">
+   617→                          <polyline points={spark} fill="none" stroke="#eab308" strokeWidth="1" />
+   618→                        </svg>
+   619→                      </td>
+   620→                    </tr>
+   621→                  )
+   622→                })}
+   623→              </tbody>
+   624→            </table>
+   625→          ) : (
+   626→            <p className="p-2 text-[10px] text-muted-foreground">{lang === 'fa' ? 'ابتدا با دیباگ فعال اجرا کنید' : 'Run the script with debug enabled'}</p>
+   627→          )}
+   628→        </div>
+   629→      )}
+   630→
+   631→      {/* console */}
+   632→      <div className="max-h-24 shrink-0 overflow-y-auto rounded-lg bg-black/40 p-2 font-mono text-[11px]" dir="ltr">
+   633→        {result === null ? (
+   634→          <p className="text-muted-foreground">{'// '} {t('console', lang)} — press Run</p>
+   635→        ) : result.ok ? (
+   636→          <p className="text-green-400">
+   637→            ✓ {t('compiled', lang)} — {result.plots.length} {t('plotsFound', lang)}, {result.inputs.length}{' '}
+   638→            {t('inputsFound', lang)}, {result.bars} bars, {t('runTime', lang)}: {result.runtimeMs}ms
+   639→            {result.debugVars ? `, debug: ${result.debugVars.length} vars` : ''}
+   640→          </p>
+   641→        ) : (
+   642→          <div className="flex flex-wrap items-center gap-2">
+   643→            <p className="text-red-400">
+   644→              ✗ {t('errors', lang)}: {result.error?.message} ({t('line', lang)} {result.error?.line})
+   645→            </p>
+   646→            <button
+   647→              onClick={() => setShowAiFix(true)}
+   648→              className="flex items-center gap-1 rounded bg-violet-600 px-2 py-1 font-sans text-[11px] font-bold text-white hover:bg-violet-600/90"
+   649→            >
+   650→              <Wrench className="h-3 w-3" />
+   651→              {t('aiFixWithAi', lang)}
+   652→            </button>
+   653→          </div>
+   654→        )}
+   655→      </div>
+   656→
+   657→      {/* ai fix dialog */}
+   658→      <AiFixDialog
+   659→        open={showAiFix}
+   660→        code={code}
+   661→        error={result?.error ?? { message: 'compile failed', line: 0 }}
+   662→        lang={lang}
+   663→        onClose={() => setShowAiFix(false)}
+   664→        onApply={(fixed) => {
+   665→          setShowAiFix(false)
+   666→          setCode(fixed)
+   667→          setParams({})
+   668→          setResult(null)
+   669→          setTimeout(() => runScript(undefined, false, fixed), 80)
+   670→        }}
+   671→      />
+   672→
+   673→      {/* ai explain dialog */}
+   674→      <AiDialog
+   675→        open={showAiExplain}
+   676→        title={t('aiExplainCode', lang)}
+   677→        lang={lang}
+   678→        onClose={() => setShowAiExplain(false)}
+   679→        run={() =>
+   680→          askAI('explain', { code, lang, symbol, interval }).then((r) => {
+   681→            if (r.ok && r.content) return r.content
+   682→            throw new Error(r.error || 'failed')
+   683→          })
+   684→        }
+   685→      />
+   686→
+   687→      {/* backtest sheet */}
+   688→      <BacktestPanel
+   689→        open={showBacktest}
+   690→        onOpenChange={setShowBacktest}
+   691→        baseResult={result}
+   692→        code={code}
+   693→        bars={bars}
+   694→        symbol={symbol}
+   695→        interval={interval}
+   696→        params={params}
+   697→        lang={lang}
+   698→        onApplyParams={(p) => setParams((prev) => ({ ...prev, ...p }))}
+   699→      />
+   700→
+   701→      {/* save dialog */}
+   702→      {showSaveDialog && (
+   703→        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setShowSaveDialog(false)}>
+   704→          <div className="w-full max-w-sm rounded-xl bg-card p-4" onClick={(e) => e.stopPropagation()}>
+   705→            <h3 className="mb-3 text-sm font-semibold">{t('scriptName', lang)}</h3>
+   706→            <input
+   707→              value={saveName}
+   708→              onChange={(e) => setSaveName(e.target.value)}
+   709→              className="w-full rounded-md bg-secondary px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-primary"
+   710→              dir="ltr"
+   711→            />
+   712→            <div className="mt-4 flex justify-end gap-2">
+   713→              <button onClick={() => setShowSaveDialog(false)} className="rounded-md bg-secondary px-3 py-1.5 text-xs">
+   714→                {t('cancel', lang)}
+   715→              </button>
+   716→              <button onClick={saveScript} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white">
+   717→                {t('save', lang)}
+   718→              </button>
+   719→            </div>
+   720→          </div>
+   721→        </div>
+   722→      )}
+   723→
+   724→      {/* dictionary dialog */}
+   725→      {showDict && (
+   726→        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" onClick={() => setShowDict(false)}>
+   727→          <div
+   728→            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl bg-card p-4"
+   729→            onClick={(e) => e.stopPropagation()}
+   730→          >
+   731→            <div className="mb-2 flex items-center justify-between">
+   732→              <h3 className="flex items-center gap-2 text-sm font-bold">
+   733→                <BookOpen className="h-4 w-4 text-primary" />
+   734→                {t('dictionary', lang)} ({PINE_REFERENCE.length})
+   735→              </h3>
+   736→              <button onClick={() => setShowDict(false)} className="rounded-md p-1.5 hover:bg-secondary">
+   737→                ✕
+   738→              </button>
+   739→            </div>
+   740→            <p className="mb-2 text-[11px] text-muted-foreground">{t('dictionaryHint', lang)}</p>
+   741→            <input
+   742→              value={dictSearch}
+   743→              onChange={(e) => setDictSearch(e.target.value)}
+   744→              placeholder={t('searchFn', lang)}
+   745→              className="mb-2 w-full rounded-md bg-secondary px-3 py-2 text-xs outline-none"
+   746→              dir="ltr"
+   747→            />
+   748→            <div className="mb-2 flex flex-wrap gap-1">
+   749→              <button
+   750→                onClick={() => setDictGroup('all')}
+   751→                className={cn('rounded px-2 py-1 text-[10px] font-medium', dictGroup === 'all' ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground')}
+   752→              >
+   753→                {t('all', lang)}
+   754→              </button>
+   755→              {REF_GROUPS.map((g) => (
+   756→                <button
+   757→                  key={g.id}
+   758→                  onClick={() => setDictGroup(g.id)}
+   759→                  className={cn('rounded px-2 py-1 text-[10px] font-medium', dictGroup === g.id ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground')}
+   760→                >
+   761→                  {lang === 'fa' ? g.labelFa : g.label}
+   762→                </button>
+   763→              ))}
+   764→            </div>
+   765→            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pe-1">
+   766→              {filteredDict.map((e) => (
+   767→                <div key={e.name} className="rounded-lg bg-secondary/50 p-2.5">
+   768→                  <div className="flex items-center justify-between gap-2">
+   769→                    <code className="text-[11px] font-bold text-primary" dir="ltr">{e.name}</code>
+   770→                    <button
+   771→                      onClick={() => {
+   772→                        insertIntoCode(e.example)
+   773→                        setShowDict(false)
+   774→                        toast.success(t('insert', lang) + ' ✓')
+   775→                      }}
+   776→                      className="rounded bg-primary px-2 py-1 text-[10px] font-bold text-white"
+   777→                    >
+   778→                      {t('insert', lang)}
+   779→                    </button>
+   780→                  </div>
+   781→                  <code className="mt-0.5 block text-[10px] text-muted-foreground" dir="ltr">{e.sig}</code>
+   782→                  <p className="mt-1 text-[11px]">{lang === 'fa' ? e.descFa : e.desc}</p>
+   783→                  <pre className="mt-1 overflow-x-auto rounded bg-black/40 p-1.5 text-[10px] text-green-400" dir="ltr">
+   784→                    {e.example}
+   785→                  </pre>
+   786→                </div>
+   787→              ))}
+   788→              {filteredDict.length === 0 && (
+   789→                <p className="py-6 text-center text-xs text-muted-foreground">{t('na', lang)}</p>
+   790→              )}
+   791→            </div>
+   792→          </div>
+   793→        </div>
+   794→      )}
+   795→
+   796→      {/* versions dialog */}
+   797→      {showVersions && (
+   798→        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" onClick={() => setShowVersions(false)}>
+   799→          <div className="flex max-h-[70vh] w-full max-w-md flex-col rounded-xl bg-card p-4" onClick={(e) => e.stopPropagation()}>
+   800→            <h3 className="mb-2 text-sm font-bold">{t('versionHistory', lang)}</h3>
+   801→            {versions.length === 0 ? (
+   802→              <p className="py-6 text-center text-xs text-muted-foreground">{t('noVersions', lang)}</p>
+   803→            ) : (
+   804→              <div className="flex flex-col gap-1.5 overflow-y-auto">
+   805→                {versions.map((v) => (
+   806→                  <div key={v.id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/50 p-2">
+   807→                    <div className="min-w-0">
+   808→                      <p className="truncate text-[11px]" dir="ltr">{v.preview}</p>
+   809→                      <p className="text-[10px] text-muted-foreground" dir="ltr">
+   810→                        {new Date(v.createdAt).toLocaleString()}
+   811→                      </p>
+   812→                    </div>
+   813→                    <button
+   814→                      onClick={() => restoreVersion(v)}
+   815→                      className="flex shrink-0 items-center gap-1 rounded bg-primary px-2 py-1 text-[10px] font-bold text-white"
+   816→                    >
+   817→                      <RotateCcw className="h-3 w-3" />
+   818→                      {t('restore', lang)}
+   819→                    </button>
+   820→                  </div>
+   821→                ))}
+   822→              </div>
+   823→            )}
+   824→            <button onClick={() => setShowVersions(false)} className="mt-3 rounded-md bg-secondary py-2 text-xs">
+   825→              {t('close', lang)}
+   826→            </button>
+   827→          </div>
+   828→        </div>
+   829→      )}
+   830→
+   831→      {errorLine > 0 && !result?.ok && (
+   832→        <div className="absolute" />
+   833→      )}
+   834→    </div>
+   835→  )
+   836→}
+   837→
+   838→function ParamControl({
+   839→  inp,
+   840→  value,
+   841→  onChange,
+   842→  lang,
+   843→}: {
+   844→  inp: InputDesc
+   845→  value: number | boolean | string | undefined
+   846→  onChange: (v: number | boolean | string) => void
+   847→  lang: 'fa' | 'en'
+   848→}) {
+   849→  const v = value ?? inp.defval
+   850→  if (inp.kind === 'bool') {
+   851→    return (
+   852→      <label className="flex items-center justify-between gap-2 rounded-md bg-secondary/60 px-2.5 py-2">
+   853→        <span className="truncate text-[11px]" dir="ltr">
+   854→          {inp.title}
+   855→        </span>
+   856→        <button
+   857→          onClick={() => onChange(!v)}
+   858→          className={cn(
+   859→            'relative h-5 w-9 rounded-full transition-colors',
+   860→            v ? 'bg-primary' : 'bg-muted-foreground/40'
+   861→          )}
+   862→        >
+   863→          <span
+   864→            className={cn(
+   865→              'absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all',
+   866→              v ? 'start-[18px]' : 'start-0.5'
+   867→            )}
+   868→          />
+   869→        </button>
+   870→      </label>
+   871→    )
+   872→  }
+   873→  if (inp.kind === 'color') {
+   874→    return (
+   875→      <label className="flex items-center justify-between gap-2 rounded-md bg-secondary/60 px-2.5 py-2">
+   876→        <span className="truncate text-[11px]" dir="ltr">
+   877→          {inp.title}
+   878→        </span>
+   879→        <input
+   880→          type="color"
+   881→          value={String(v)}
+   882→          onChange={(e) => onChange(e.target.value)}
+   883→          className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent"
+   884→        />
+   885→      </label>
+   886→    )
+   887→  }
+   888→  if (inp.kind === 'string' && inp.options) {
+   889→    return (
+   890→      <label className="flex flex-col gap-1 rounded-md bg-secondary/60 px-2.5 py-2">
+   891→        <span className="truncate text-[11px] text-muted-foreground" dir="ltr">
+   892→          {inp.title}
+   893→        </span>
+   894→        <select
+   895→          value={String(v)}
+   896→          onChange={(e) => onChange(e.target.value)}
+   897→          className="w-full bg-transparent text-xs outline-none"
+   898→          dir="ltr"
+   899→        >
+   900→          {inp.options.map((o) => (
+   901→            <option key={o} value={o} className="bg-card">
+   902→              {o}
+   903→            </option>
+   904→          ))}
+   905→        </select>
+   906→      </label>
+   907→    )
+   908→  }
+   909→  if (inp.kind === 'source') {
+   910→    return (
+   911→      <label className="flex flex-col gap-1 rounded-md bg-secondary/60 px-2.5 py-2">
+   912→        <span className="truncate text-[11px] text-muted-foreground" dir="ltr">
+   913→          {inp.title}
+   914→        </span>
+   915→        <select
+   916→          value={String(v)}
+   917→          onChange={(e) => onChange(e.target.value)}
+   918→          className="w-full bg-transparent text-xs outline-none"
+   919→          dir="ltr"
+   920→        >
+   921→          {['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume'].map((o) => (
+   922→            <option key={o} value={o} className="bg-card">
+   923→              {o}
+   924→            </option>
+   925→          ))}
+   926→        </select>
+   927→      </label>
+   928→    )
+   929→  }
+   930→  // int / float
+   931→  const step = inp.step ?? (inp.kind === 'int' ? 1 : 0.1)
+   932→  return (
+   933→    <label className="flex flex-col gap-1 rounded-md bg-secondary/60 px-2.5 py-2">
+   934→      <span className="truncate text-[11px] text-muted-foreground" dir="ltr">
+   935→        {inp.title}
+   936→      </span>
+   937→      <input
+   938→        type="number"
+   939→        value={typeof v === 'number' ? v : Number(v) || 0}
+   940→        min={inp.minval}
+   941→        max={inp.maxval}
+   942→        step={step}
+   943→        onChange={(e) => onChange(inp.kind === 'int' ? Math.round(Number(e.target.value)) : Number(e.target.value))}
+   944→        className="w-full bg-transparent text-xs tabular-nums outline-none"
+   945→        dir="ltr"
+   946→      />
+   947→    </label>
+   948→  )
+   949→}
+   950→

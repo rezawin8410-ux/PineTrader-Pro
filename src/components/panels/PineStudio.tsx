@@ -36,6 +36,7 @@ import {
   Search,
   Sparkles,
   Wrench,
+  Gauge,
 } from 'lucide-react'
 
 interface SavedScript {
@@ -85,6 +86,7 @@ export function PineStudio() {
   const [versions, setVersions] = useState<ScriptVersion[]>([])
   const [showAiFix, setShowAiFix] = useState(false)
   const [showAiExplain, setShowAiExplain] = useState(false)
+  const [showAiReview, setShowAiReview] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const showDebugRef = useRef(false)
   useEffect(() => {
@@ -431,6 +433,15 @@ export function PineStudio() {
           {t('aiExplainCode', lang)}
         </button>
         <button
+          onClick={() => setShowAiReview(true)}
+          disabled={!code.trim()}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-fuchsia-600 px-2.5 text-xs font-medium text-white hover:bg-fuchsia-600/90 disabled:opacity-50"
+          title={t('aiReviewTitle', lang)}
+        >
+          <Gauge className="h-3.5 w-3.5" />
+          {t('aiQuickReview', lang)}
+        </button>
+        <button
           onClick={() => fileInputRef.current?.click()}
           className="flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
         >
@@ -667,6 +678,25 @@ export function PineStudio() {
           setParams({})
           setResult(null)
           setTimeout(() => runScript(undefined, false, fixed), 80)
+        }}
+      />
+
+      {/* ai review & optimize dialog */}
+      <AiFixDialog
+        open={showAiReview}
+        mode="review"
+        title={t('aiReviewTitle', lang)}
+        applyLabel={t('aiApplyOptimized', lang)}
+        code={code}
+        error={{ message: '', line: 0 }}
+        lang={lang}
+        onClose={() => setShowAiReview(false)}
+        onApply={(optimized) => {
+          setShowAiReview(false)
+          setCode(optimized)
+          setParams({})
+          setResult(null)
+          setTimeout(() => runScript(undefined, false, optimized), 80)
         }}
       />
 
