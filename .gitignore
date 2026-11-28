@@ -52,3 +52,10 @@ prompt
 server.log
 # Skills directory
 /skills/
+# secrets & local data — never push
+db/
+*.db
+tool-results/
+upload/
+mini-services/
+agent-ctx/

@@ -1,15 +1,101 @@
 // AI assistant endpoint — Pine script generation, error fixing, code explanation,
 // code review/optimization, strategy idea brainstorming, strategy coaching,
 // market-scan interpretation and free chat.
-// Uses z-ai-web-dev-sdk (server side only).
+// Uses the custom OpenAI-compatible provider saved in settings when configured,
+// otherwise falls back to the built-in z-ai-web-dev-sdk (server side only).
 import { NextRequest, NextResponse } from 'next/server'
 import ZAI from 'z-ai-web-dev-sdk'
+import { db } from '@/lib/db'
 import { runPineScript } from '@/lib/pine/engine'
 import type { Bar } from '@/lib/pine/types'
 
 export const maxDuration = 300
 
-type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat' | 'review' | 'ideas'
+// ---- custom provider (any OpenAI-compatible /chat/completions endpoint) ----
+async function getCustomProvider(): Promise<{ baseUrl: string; apiKey: string; model: string } | null> {
+  try {
+    const rows = await db.appSetting.findMany({ where: { key: { in: ['aiBaseUrl', 'aiApiKey', 'aiModel'] } } })
+    const map: Record<string, string> = {}
+    for (const r of rows) map[r.key] = r.value.trim()
+    const { aiBaseUrl: baseUrl, aiApiKey: apiKey, aiModel: model } = map
+    if (baseUrl && apiKey && model && /^https?:\/\//.test(baseUrl)) {
+      return { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function callCustom(
+  provider: { baseUrl: string; apiKey: string; model: string },
+  messages: { role: string; content: string }[],
+  maxTokens?: number
+): Promise<string> {
+  const res = await fetch(`${provider.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${provider.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: provider.model,
+      messages: messages.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user',
+        content: m.content,
+      })),
+      max_tokens: maxTokens ?? 4096,
+      temperature: 0.7,
+    }),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    let detail = text.slice(0, 300)
+    try {
+      const j = JSON.parse(text)
+      detail = j?.error?.message || j?.message || detail
+    } catch {}
+    throw new Error(`provider ${res.status}: ${detail || 'request failed'}`)
+  }
+  const j = await res.json()
+  const content = j?.choices?.[0]?.message?.content
+  if (typeof content !== 'string' || !content.trim()) throw new Error('empty AI response')
+  return content
+}
+
+async function callLLM(messages: { role: string; content: string }[]): Promise<string> {
+  const custom = await getCustomProvider()
+  let lastErr: unknown = null
+  if (custom) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await callCustom(custom, messages)
+      } catch (e) {
+        lastErr = e
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 800))
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('AI request failed')
+  }
+  const zai = await ZAI.create()
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const completion = await zai.chat.completions.create({
+        messages: messages as { role: 'user' | 'assistant'; content: string }[],
+        thinking: { type: 'disabled' },
+      })
+      const content = completion.choices[0]?.message?.content ?? ''
+      if (content.trim()) return content
+      lastErr = new Error('empty AI response')
+    } catch (e) {
+      lastErr = e
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 800))
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('AI request failed')
+}
+
+type AiMode = 'generate' | 'fix' | 'explain' | 'coach' | 'scan' | 'chat' | 'review' | 'ideas' | 'optcoach'
 
 interface ChatMsg {
   role: 'user' | 'assistant'
@@ -106,6 +192,23 @@ Give: 1) 2-3 sentence diagnosis of the stats (referencing the actual numbers), 2
 ${JSON.stringify(rows, null, 2)}
 Give: 1) overall market read (risk-on/off flavour, breadth), 2) notable clusters/picks with reasons tied to the numbers, 3) one caveat about scanning noise. Keep it compact, in the user's language.`
     }
+    case 'optcoach': {
+      const rows = Array.isArray(p.rows) ? (p.rows as Record<string, unknown>[]).slice(0, 30) : []
+      const sel = p.selected as Record<string, unknown> | undefined
+      return `You are a quant optimizer coach. A grid-search parameter optimization ran for this strategy (Binance ${p.symbol}, ${p.interval}, commission ${(Number(p.commissionPct) || 0).toFixed(2)}%).
+RANKING METRIC: ${String(p.rankBy)}.
+TOP COMBOS (best first):
+${JSON.stringify(rows, null, 1)}
+${sel ? `CURRENTLY PREVIEWED COMBO:
+${JSON.stringify(sel, null, 1)}
+` : ''}
+Analyse:
+1) Is the metric stable across neighbouring combos (robust) or spiky (overfit curve)? Reference actual numbers.
+2) Which parameter ranges cluster as the sweet spot — name them (e.g. fastLen 8-12).
+3) 1-2 concrete warnings: overfitting risk, too few trades, huge drawdown, etc.
+4) One final recommendation: which combo to apply and why.
+Keep it compact, in the user's language. No full script.`
+    }
     case 'chat':
     default: {
       const hist = Array.isArray(p.history) ? (p.history as ChatMsg[]) : []
@@ -113,26 +216,6 @@ Give: 1) overall market read (risk-on/off flavour, breadth), 2) notable clusters
       return `User message: ${last}`
     }
   }
-}
-
-async function callLLM(messages: { role: string; content: string }[]): Promise<string> {
-  const zai = await ZAI.create()
-  let lastErr: unknown = null
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const completion = await zai.chat.completions.create({
-        messages: messages as { role: 'user' | 'assistant'; content: string }[],
-        thinking: { type: 'disabled' },
-      })
-      const content = completion.choices[0]?.message?.content ?? ''
-      if (content.trim()) return content
-      lastErr = new Error('empty AI response')
-    } catch (e) {
-      lastErr = e
-    }
-    if (attempt < 2) await new Promise((r) => setTimeout(r, 800))
-  }
-  throw lastErr instanceof Error ? lastErr : new Error('AI request failed')
 }
 
 // ---- self-healing: validate generated scripts against the real engine ----

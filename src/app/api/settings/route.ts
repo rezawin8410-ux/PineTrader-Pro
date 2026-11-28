@@ -10,15 +10,26 @@ const ALLOWED_KEYS = [
   'webhookUrl',
   'screenerInterval',
   'screenerScript',
+  // custom AI provider (OpenAI-compatible endpoint)
+  'aiBaseUrl',
+  'aiApiKey',
+  'aiModel',
 ]
+
+// secret keys are masked in GET and skipped on PUT when the client echoes the mask back
+const SECRET_KEYS = ['telegramBotToken', 'aiApiKey']
+
+function maskSecret(v: string): string {
+  return v.slice(0, 6) + '••••' + (v.length > 10 ? v.slice(-4) : '')
+}
 
 export async function GET() {
   const rows = await db.appSetting.findMany()
   const out: Record<string, string> = {}
   for (const r of rows) {
-    // never leak the raw bot token to the client — mask it
-    if (r.key === 'telegramBotToken' && r.value) {
-      out[r.key] = r.value.slice(0, 6) + '••••' + (r.value.length > 10 ? r.value.slice(-4) : '')
+    // never leak raw secrets to the client — mask them
+    if (SECRET_KEYS.includes(r.key) && r.value) {
+      out[r.key] = maskSecret(r.value)
     } else {
       out[r.key] = r.value
     }
@@ -34,8 +45,8 @@ export async function PUT(req: NextRequest) {
   for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
     if (!ALLOWED_KEYS.includes(key)) continue
     if (typeof value !== 'string') continue
-    // mask-only tokens (unchanged from GET) are skipped so they aren't overwritten
-    if (key === 'telegramBotToken' && value.includes('••••')) continue
+    // mask-only secrets (unchanged from GET) are skipped so they aren't overwritten
+    if (SECRET_KEYS.includes(key) && value.includes('••••')) continue
     await db.appSetting.upsert({
       where: { key },
       create: { key, value },

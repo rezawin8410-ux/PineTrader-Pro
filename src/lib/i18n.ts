@@ -291,6 +291,29 @@ const dict = {
   aiApplyOptimized: { fa: 'اعمال نسخه بهینه و اجرا', en: 'Apply optimized & run' },
   aiQuickIdeas: { fa: 'ایده‌ساز استراتژی', en: 'Strategy ideas' },
   aiIdeasMsg: { fa: '۳ ایده استراتژی متفاوت برای همین نماد بده', en: 'Give me 3 different strategy ideas for this symbol' },
+  // ai provider settings
+  aiProvider: { fa: 'هوش مصنوعی (پروایدر و مدل)', en: 'AI provider & model' },
+  aiProviderHint: {
+    fa: 'به‌صورت پیش‌فرض از هوش مصنوعی داخلی استفاده می‌شود. برای استفاده از پروایدر خودتان، هر سرویس سازگار با OpenAI را تنظیم کنید — کلید فقط روی سرور خودتان ذخیره می‌شود.',
+    en: 'Uses the built-in AI by default. To use your own provider, configure any OpenAI-compatible service — the key is stored only on your own server.',
+  },
+  aiBuiltin: { fa: 'داخلی (پیش‌فرض)', en: 'Built-in (default)' },
+  aiCustom: { fa: 'پروایدر دلخواه', en: 'Custom provider' },
+  aiPreset: { fa: 'سرویس‌های آماده', en: 'Quick presets' },
+  aiBaseUrl: { fa: 'آدرس پایه API', en: 'API base URL' },
+  aiBaseUrlHint: { fa: 'بدون /chat/completions — مثلاً https://api.openai.com/v1', en: 'Without /chat/completions — e.g. https://api.openai.com/v1' },
+  aiApiKey: { fa: 'کلید API', en: 'API key' },
+  aiModel: { fa: 'نام مدل', en: 'Model name' },
+  aiModelHint: { fa: 'مثلاً gpt-4o-mini یا deepseek-chat یا llama3', en: 'e.g. gpt-4o-mini or deepseek-chat or llama3' },
+  aiTestConn: { fa: 'تست اتصال', en: 'Test connection' },
+  aiTestOk: { fa: 'اتصال موفق', en: 'Connection OK' },
+  aiTestFail: { fa: 'اتصال ناموفق', en: 'Connection failed' },
+  aiUseBuiltin: { fa: 'بازگشت به هوش مصنوعی داخلی', en: 'Back to built-in AI' },
+  aiProviderSaved: { fa: 'پروایدر AI فعال شد', en: 'AI provider activated' },
+  // ai optimizer coach
+  aiOptBtn: { fa: 'تحلیل نتایج بهینه‌سازی', en: 'Analyse optimization' },
+  aiOptTitle: { fa: 'تحلیل هوشمند بهینه‌سازی', en: 'AI Optimizer Analysis' },
+  aiOptNeedResults: { fa: 'ابتدا بهینه‌ساز را اجرا کنید', en: 'Run the optimizer first' },
 } as const
 
 export type DictKey = keyof typeof dict

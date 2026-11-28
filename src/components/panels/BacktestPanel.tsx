@@ -137,6 +137,7 @@ export function BacktestPanel({
   const [showOptimizer, setShowOptimizer] = useState(false)
   const [showAB, setShowAB] = useState(false)
   const [showAiCoach, setShowAiCoach] = useState(false)
+  const [showAiOpt, setShowAiOpt] = useState(false)
 
   // main report computed with settings
   const result = useMemo(() => {
@@ -653,6 +654,16 @@ export function BacktestPanel({
                     />
                   </div>
                 )}
+                {/* AI optimizer coach — always visible once results exist (never unmounts while dialog is open) */}
+                {sortedResults.length > 0 && (
+                  <button
+                    onClick={() => setShowAiOpt(true)}
+                    className="mt-2 flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-600/90"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {t('aiOptBtn', lang)}
+                  </button>
+                )}
               </div>
             )}
 
@@ -813,6 +824,48 @@ export function BacktestPanel({
           </div>
         )}
       </div>
+
+      {/* AI optimizer coach — interprets grid-search results */}
+      <AiDialog
+        open={showAiOpt}
+        title={t('aiOptTitle', lang)}
+        lang={lang}
+        onClose={() => setShowAiOpt(false)}
+        run={() => {
+          if (sortedResults.length === 0) return Promise.reject(new Error('no results'))
+          const pack = (r: ComboResult) => ({
+            params: r.label,
+            netProfitPct: Math.round(r.netProfitPct * 100) / 100,
+            profitFactor: Number.isFinite(r.profitFactor) ? Math.round(r.profitFactor * 100) / 100 : 99,
+            winRatePct: Math.round(r.winRate * 10) / 10,
+            maxDrawdownPct: Math.round(r.maxDrawdownPct * 100) / 100,
+            totalTrades: r.totalTrades,
+            sharpe: Math.round(r.sharpe * 100) / 100,
+          })
+          return askAI('optcoach', {
+            lang,
+            symbol,
+            interval,
+            commissionPct: settings.commissionPct,
+            rankBy,
+            rows: sortedResults.slice(0, 15).map(pack),
+            selected: previewCombo?.ok && previewCombo.strategy
+              ? {
+                  netProfitPct: Math.round(previewCombo.strategy.netProfitPct * 100) / 100,
+                  profitFactor: Number.isFinite(previewCombo.strategy.profitFactor)
+                    ? Math.round(previewCombo.strategy.profitFactor * 100) / 100
+                    : 99,
+                  winRatePct: Math.round(previewCombo.strategy.winRate * 10) / 10,
+                  maxDrawdownPct: Math.round(previewCombo.strategy.maxDrawdownPct * 100) / 100,
+                  totalTrades: previewCombo.strategy.totalTrades,
+                }
+              : undefined,
+          }).then((r) => {
+            if (r.ok && r.content) return r.content
+            throw new Error(r.error || 'failed')
+          })
+        }}
+      />
 
       {/* AI strategy coach */}
       <AiDialog
