@@ -101,7 +101,9 @@ export function AiCodeCard({
     const res = runPineScript(code, bars, { symbol, timeFrame: interval })
     if (res.ok) {
       addIndicator(res.meta.shortTitle || res.meta.title, code, {})
-      toast.success(t('aiCompileOk', lang_))
+      toast.success(t('aiCompileOk', lang_), {
+        action: { label: t('aiViewChart', lang_), onClick: () => useApp.getState().setTab('chart') },
+      })
     } else {
       toast.error(`${t('aiCompileFail', lang_)} ${res.error?.message} (line ${res.error?.line})`)
     }

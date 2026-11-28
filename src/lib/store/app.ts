@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import { Lang } from '@/lib/i18n'
 import type { RunResult } from '@/lib/pine/types'
+import type { AiMsg } from '@/lib/ai'
 
 export type Tab = 'chart' | 'studio' | 'builder' | 'screener' | 'alerts' | 'watchlist' | 'ai' | 'settings'
 export type ChartType = 'candles' | 'heikin' | 'line' | 'area'
@@ -35,6 +36,10 @@ interface AppState {
   studioError: string | null
   // code handed from AI panel → studio (nonce forces effect trigger)
   aiStudioCode: { code: string; nonce: number } | null
+  // AI assistant chat history — persisted so tab switches / reloads keep the conversation
+  aiMsgs: AiMsg[]
+  pushAiMsg: (m: AiMsg) => void
+  clearAiMsgs: () => void
   setStudioCode: (c: string) => void
   setStudioError: (e: string | null) => void
   pushStudioCode: (c: string) => void
@@ -82,6 +87,7 @@ export const useApp = create<AppState>((set) => ({
   studioCode: '',
   studioError: null,
   aiStudioCode: null,
+  aiMsgs: [],
   setStudioCode: (c) => set({ studioCode: c }),
   setStudioError: (e) => set({ studioError: e }),
   pushStudioCode: (c) => set({ aiStudioCode: { code: c, nonce: Date.now() }, studioCode: c, tab: 'studio' }),
@@ -119,12 +125,41 @@ export const useApp = create<AppState>((set) => ({
   removeIndicator: (uid) =>
     set((st) => ({ indicators: st.indicators.filter((i) => i.uid !== uid) })),
   setStudioScript: (id) => set({ studioScriptId: id }),
+  pushAiMsg: (m) =>
+    set((st) => {
+      // keep the last 60 messages so localStorage never bloats
+      const next = [...st.aiMsgs, m].slice(-60)
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('pt-ai-chat', JSON.stringify(next))
+        } catch {}
+      }
+      return { aiMsgs: next }
+    }),
+  clearAiMsgs: () => {
+    set({ aiMsgs: [] })
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem('pt-ai-chat')
+      } catch {}
+    }
+  },
 }))
 
-// persisted lang/theme hydration (called once on mount)
+// persisted lang/theme + AI chat hydration (called once on mount)
 export function hydrateLang() {
   const l = localStorageLang()
   useApp.getState().setLang(l)
   const t = localStorageTheme()
   useApp.getState().setTheme(t)
+  // restore AI chat history across reloads
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem('pt-ai-chat')
+      if (saved) {
+        const msgs = JSON.parse(saved)
+        if (Array.isArray(msgs)) useApp.setState({ aiMsgs: msgs.slice(-60) })
+      }
+    } catch {}
+  }
 }

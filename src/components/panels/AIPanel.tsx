@@ -6,12 +6,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useApp } from '@/lib/store/app'
 import { useKlines } from '@/lib/store/klines'
 import { runPineScript } from '@/lib/pine/engine'
-import { askAI, type AiMsg } from '@/lib/ai'
+import { askAI } from '@/lib/ai'
 import { AiContent } from '@/components/panels/AiShared'
 import { t } from '@/lib/i18n'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { Send, Sparkles, Eraser, Loader2, Wand2, BookOpen, Bug, GraduationCap, Lightbulb, Gauge } from 'lucide-react'
+import { Send, Sparkles, Eraser, Loader2, Wand2, BookOpen, Bug, GraduationCap, Lightbulb, Gauge, Copy } from 'lucide-react'
 
 export function AIPanel() {
   const lang = useApp((s) => s.lang)
@@ -19,9 +19,12 @@ export function AIPanel() {
   const interval = useApp((s) => s.interval)
   const studioCode = useApp((s) => s.studioCode)
   const studioError = useApp((s) => s.studioError)
+  const aiMsgs = useApp((s) => s.aiMsgs)
+  const pushAiMsg = useApp((s) => s.pushAiMsg)
+  const clearAiMsgs = useApp((s) => s.clearAiMsgs)
+  const msgs = aiMsgs
   const { bars } = useKlines(symbol, interval, 500, false)
 
-  const [msgs, setMsgs] = useState<AiMsg[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -30,7 +33,7 @@ export function AIPanel() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
   }, [msgs, busy])
 
-  const push = (m: AiMsg) => setMsgs((prev) => [...prev, m])
+  const push = (m: { role: 'user' | 'assistant'; content: string }) => pushAiMsg(m)
 
   const runAi = async (
     mode: 'generate' | 'fix' | 'explain' | 'coach' | 'chat' | 'review' | 'ideas',
@@ -136,6 +139,24 @@ export function AIPanel() {
     runAi('ideas', {})
   }
 
+  const copyMsg = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => toast.success(t('copied', lang)))
+  }
+
+  const STARTERS: string[] = lang === 'fa'
+    ? [
+        'یک استراتژی کراس EMA با استاپ و تارگت بساز',
+        'اسکریپت فعلی را ساده توضیح بده',
+        'یک اندیکاتور موج شمار الیوت پیشنهاد بده',
+        'چطور از request.security استفاده کنم؟',
+      ]
+    : [
+        'Build an EMA-cross strategy with stop and target',
+        'Explain the current script in simple words',
+        'Suggest an Elliott-wave counter indicator',
+        'How do I use request.security?',
+      ]
+
   const QUICKS = [
     { id: 'build', icon: <Wand2 className="h-3 w-3" />, label: t('aiQuickBuild', lang), fn: actBuild },
     { id: 'explain', icon: <BookOpen className="h-3 w-3" />, label: t('aiQuickExplain', lang), fn: actExplain },
@@ -160,7 +181,7 @@ export function AIPanel() {
         </div>
         {msgs.length > 0 && (
           <button
-            onClick={() => setMsgs([])}
+            onClick={() => clearAiMsgs()}
             className="ms-auto flex h-8 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium hover:bg-secondary/70"
           >
             <Eraser className="h-3.5 w-3.5" />
@@ -178,6 +199,17 @@ export function AIPanel() {
             </span>
             <p className="max-w-sm text-sm font-semibold">{t('aiHello', lang)}</p>
             <p className="max-w-sm text-[11px] text-muted-foreground">{t('aiHelloSub', lang)}</p>
+            <div className="mt-2 flex max-w-md flex-wrap justify-center gap-1.5">
+              {STARTERS.map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setInput(st)}
+                  className="rounded-full border border-border bg-secondary/50 px-3 py-1.5 text-[11px] text-muted-foreground transition-colors hover:border-primary hover:text-primary"
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -189,8 +221,17 @@ export function AIPanel() {
                   </p>
                 </div>
               ) : (
-                <div key={i} className="rounded-2xl rounded-es-sm bg-secondary/50 px-3 py-2.5">
+                <div key={i} className="group rounded-2xl rounded-es-sm bg-secondary/50 px-3 py-2.5">
                   <AiContent text={m.content} />
+                  <div className="mt-1 flex justify-start">
+                    <button
+                      onClick={() => copyMsg(m.content)}
+                      className="flex items-center gap-1 rounded p-1 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                      title={t('copied', lang)}
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               )
             )}

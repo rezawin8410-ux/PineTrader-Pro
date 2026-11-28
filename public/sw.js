@@ -1,5 +1,5 @@
 // PineTrader Pro service worker — cache-first for static, network-first for pages
-const CACHE = 'pinetrader-v3'
+const CACHE = 'pinetrader-v4'
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',

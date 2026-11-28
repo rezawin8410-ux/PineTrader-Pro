@@ -314,6 +314,16 @@ const dict = {
   aiOptBtn: { fa: 'تحلیل نتایج بهینه‌سازی', en: 'Analyse optimization' },
   aiOptTitle: { fa: 'تحلیل هوشمند بهینه‌سازی', en: 'AI Optimizer Analysis' },
   aiOptNeedResults: { fa: 'ابتدا بهینه‌ساز را اجرا کنید', en: 'Run the optimizer first' },
+  aiViewChart: { fa: 'مشاهده چارت', en: 'View chart' },
+  // help sheet
+  help: { fa: 'راهنما', en: 'Help' },
+  helpTitle: { fa: 'شروع سریع', en: 'Quick start' },
+  helpStep1: { fa: 'نماد و تایم‌فریم را انتخاب کنید تا چارت بایننس لود شود — از تب چارت اندیکاتور اضافه کنید.', en: 'Pick a symbol & timeframe — live Binance candles load instantly; add indicators from the Chart tab.' },
+  helpStep2: { fa: 'در «استودیو» اسکریپت Pine بنویسید یا از قالب‌های آماده شروع کنید؛ اگر خطا داشت، با «فیکس با AI» اصلاحش کنید.', en: 'Write Pine in Studio or start from a template; if it errors, use Fix-with-AI to repair it.' },
+  helpStep3: { fa: 'روی استراتژی‌ها «بک‌تست» بگیرید؛ بهینه‌ساز بهترین ترکیب پارامترها را می‌یابد و خروجی CSV هم دارد.', en: 'Backtest strategies: the grid optimizer finds the best parameters and results export to CSV.' },
+  helpStep4: { fa: 'در «هشدارها» شرط‌ها را تعریف کنید و به تلگرام یا وب‌هوک وصل کنید تا خبردار شوید.', en: 'Define alert conditions and wire Telegram / webhook to get notified.' },
+  helpStep5: { fa: 'تب «دستیار هوشمند»: هر اندیکاتور یا استراتژی را با توضیح ساده بسازید — گفتگو هنگام جابه‌جایی تب‌ها حفظ می‌شود.', en: 'AI tab: build any indicator/strategy from a plain description — the chat survives tab switches.' },
+  helpRepo: { fa: 'سورس‌کد روی گیت‌هاب', en: 'Source on GitHub' },
 } as const
 
 export type DictKey = keyof typeof dict

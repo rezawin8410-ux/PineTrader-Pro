@@ -1,7 +1,7 @@
 'use client'
 
 // PineTrader Pro — main shell with tab navigation
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useApp, hydrateLang, type Tab } from '@/lib/store/app'
 import { t } from '@/lib/i18n'
 import { ChartPanel } from '@/components/chart/ChartPanel'
@@ -12,6 +12,7 @@ import { AlertsPanel } from '@/components/panels/AlertsPanel'
 import { Watchlist } from '@/components/panels/Watchlist'
 import { AIPanel } from '@/components/panels/AIPanel'
 import { SettingsPanel } from '@/components/panels/SettingsPanel'
+import { HelpSheet } from '@/components/HelpSheet'
 import { cn } from '@/lib/utils'
 import {
   CandlestickChart,
@@ -23,6 +24,7 @@ import {
   Radar,
   Sparkles,
   CandlestickChart as ChartIcon,
+  CircleHelp,
 } from 'lucide-react'
 
 const TABS: { id: Tab; icon: React.ReactNode }[] = [
@@ -49,6 +51,7 @@ export default function Home() {
   const lang = useApp((s) => s.lang)
   const tab = useApp((s) => s.tab)
   const setTab = useApp((s) => s.setTab)
+  const [helpOpen, setHelpOpen] = useState(false)
 
   useEffect(() => {
     hydrateLang()
@@ -97,7 +100,16 @@ export default function Home() {
             </button>
           ))}
         </nav>
+        <button
+          onClick={() => setHelpOpen(true)}
+          title={t('help', lang)}
+          className="ms-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground md:ms-1"
+        >
+          <CircleHelp className="h-[18px] w-[18px]" />
+        </button>
       </header>
+
+      <HelpSheet open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       {/* content */}
       <main className="min-h-0 flex-1 overflow-hidden">
