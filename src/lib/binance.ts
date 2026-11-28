@@ -85,23 +85,43 @@ export const INTERVAL_MS: Record<string, number> = {
 }
 
 export function demoKlines(symbol: string, interval: string, limit: number) {
-  const rand = mulberry32(
-    symbol.split('').reduce((a, c) => a + c.charCodeAt(0), 1234) + interval.length
-  )
-  const base = DEMO_BASE_PRICES[symbol] ?? 100 + (symbol.charCodeAt(0) % 90)
+  const symSeed = symbol.split('').reduce((a, c) => a + c.charCodeAt(0), 1234)
+  const base = DEMO_BASE_PRICES[symbol] ?? 100 + (symSeed % 90)
   const step = INTERVAL_MS[interval] ?? 3_600_000
   const now = Date.now()
-  const t0 = Math.floor(now / step) * step - (limit - 1) * step
-  let price = base
+  const lastIdx = Math.floor(now / step)
+  const firstIdx = lastIdx - (limit - 1)
+  // tick noise for the forming bar so the demo chart feels alive between polls
+  const tick = Math.floor(now / 5000)
+
+  // deterministic hash noise in [0,1)
+  const hash = (n: number) => {
+    const x = Math.sin(n * 12.9898 + symSeed * 0.0001) * 43758.5453
+    return x - Math.floor(x)
+  }
+  // price is a PURE function of the absolute bar index → any window/poll of the
+  // series stays consistent (no last-candle jumps when polling with a small limit)
+  const priceAt = (i: number) =>
+    base *
+    (1 +
+      0.1 * Math.sin(i / 41 + (symSeed % 7)) +
+      0.045 * Math.sin(i / 13.7 + 2.1) +
+      0.018 * Math.sin(i / 5.3 + 4.7) +
+      0.006 * (hash(i) - 0.5) * 2 +
+      0.0025 * (hash(i * 3 + 11) - 0.5) * 2)
+
   const out: (string | number)[][] = []
-  for (let i = 0; i < limit; i++) {
-    const drift = Math.sin(i / 18) * base * 0.004
-    const open = price
-    const close = Math.max(1, open + (rand() - 0.5) * base * 0.012 + drift)
-    const high = Math.max(open, close) + rand() * base * 0.004
-    const low = Math.min(open, close) - rand() * base * 0.004
-    const vol = 500 + rand() * 2500
-    const time = t0 + i * step
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const close = priceAt(i)
+    const open = priceAt(i - 1)
+    const wick = base * 0.004
+    const high = Math.max(open, close) + wick * (0.3 + hash(i * 7 + 5))
+    const low = Math.min(open, close) - wick * (0.3 + hash(i * 9 + 17))
+    let vol = (800 + hash(i * 5 + 23) * 2200) * (base < 1 ? 1000 : 1)
+    const time = i * step
+    if (i === lastIdx) {
+      vol = vol * (1 + (hash(lastIdx * 101 + tick) - 0.5) * 0.2)
+    }
     out.push([
       time,
       open.toFixed(8),
@@ -111,12 +131,11 @@ export function demoKlines(symbol: string, interval: string, limit: number) {
       vol.toFixed(8),
       time + step - 1,
       (vol * close).toFixed(8),
-      300 + Math.floor(rand() * 200),
+      300 + Math.floor(hash(i * 13 + 29) * 200),
       (vol / 2).toFixed(8),
-      (vol * close / 2).toFixed(8),
+      ((vol * close) / 2).toFixed(8),
       '0',
     ])
-    price = close
   }
   return out
 }

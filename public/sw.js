@@ -1,10 +1,13 @@
-// PineTrader Pro service worker — cache-first for static, network-first for pages
-const CACHE = 'pinetrader-v4'
+// PineTrader Pro service worker — cache-first for static, network-first for pages.
+// Scope-aware: works both at a domain root and under a sub-path (GitHub Pages).
+const CACHE = 'pinetrader-v5'
+const SCOPE = new URL(self.registration.scope).pathname // e.g. '/' or '/PineTrader-Pro/'
+
 const STATIC_ASSETS = [
-  '/',
-  '/manifest.json',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
+  SCOPE,
+  SCOPE + 'manifest.json',
+  SCOPE + 'icons/icon-192.png',
+  SCOPE + 'icons/icon-512.png',
 ]
 
 self.addEventListener('install', (event) => {
@@ -29,18 +32,22 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url)
 
   // never cache API or cross-origin requests
-  if (url.pathname.startsWith('/api/') || url.origin !== self.location.origin) return
+  if (url.pathname.startsWith(SCOPE + 'api/') || url.pathname.startsWith('/api/') || url.origin !== self.location.origin) return
 
   // static assets (Next hashed chunks, fonts, icons): cache-first
   // never cache the service worker itself, the manifest or robots — they must always be fresh
+  const p = url.pathname
   if (
-    url.pathname !== '/sw.js' &&
-    url.pathname !== '/manifest.json' &&
-    (url.pathname.startsWith('/_next/static/') ||
-      url.pathname.startsWith('/icons/') ||
-      url.pathname.endsWith('.woff2') ||
-      url.pathname.endsWith('.css') ||
-      url.pathname.endsWith('.js'))
+    p !== SCOPE + 'sw.js' &&
+    p !== '/sw.js' &&
+    p !== SCOPE + 'manifest.json' &&
+    p !== '/manifest.json' &&
+    (p.startsWith(SCOPE + '_next/static/') ||
+      p.startsWith('/_next/static/') ||
+      p.startsWith(SCOPE + 'icons/') ||
+      p.endsWith('.woff2') ||
+      p.endsWith('.css') ||
+      p.endsWith('.js'))
   ) {
     event.respondWith(
       caches.match(req).then(
@@ -62,10 +69,10 @@ self.addEventListener('fetch', (event) => {
       fetch(req)
         .then((res) => {
           const copy = res.clone()
-          caches.open(CACHE).then((c) => c.put('/', copy))
+          caches.open(CACHE).then((c) => c.put(SCOPE, copy))
           return res
         })
-        .catch(() => caches.match('/'))
+        .catch(() => caches.match(SCOPE))
     )
   }
 })

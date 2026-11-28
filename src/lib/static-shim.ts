@@ -15,7 +15,6 @@ import {
 } from '@/lib/ai-prompts'
 
 const IS_STATIC = process.env.NEXT_PUBLIC_STATIC === '1'
-const BINANCE = 'https://data-api.binance.vision'
 
 // ---- tiny localStorage helpers ----
 function lsGet<T>(key: string, fallback: T): T {
@@ -37,48 +36,132 @@ type Json = Record<string, unknown>
 const res = (body: Json, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-// ---- deterministic demo candles (offline fallback, matches server demo) ----
-function demoKlines(symbol: string, interval: string, limit: number): (string | number)[][] {
-  let seed = 0
-  for (const c of symbol) seed = (seed * 31 + c.charCodeAt(0)) % 100000
-  const base = 20 + (seed % 4000) / 10
-  const ivMs: Record<string, number> = {
-    '1m': 60e3, '3m': 180e3, '5m': 300e3, '15m': 900e3, '30m': 1800e3,
-    '1h': 3600e3, '2h': 7200e3, '4h': 14400e3, '1d': 86400e3, '1w': 604800e3,
+// ---- realistic demo candles (offline fallback, mirrors the server generator) ----
+// Random-walk with realistic base prices so fallback candles look like a real market.
+function mulberry32(seed: number) {
+  let a = seed
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 14), 1 | t)) >>> 0
+    return t / 4294967296
   }
-  const step = ivMs[interval] || 3600e3
-  const now = Math.floor(Date.now() / step) * step
+}
+
+const DEMO_BASE_PRICES: Record<string, number> = {
+  BTCUSDT: 67000,
+  ETHUSDT: 3400,
+  BNBUSDT: 590,
+  SOLUSDT: 155,
+  XRPUSDT: 0.62,
+  DOGEUSDT: 0.14,
+  ADAUSDT: 0.44,
+  AVAXUSDT: 32,
+  LINKUSDT: 16,
+  DOTUSDT: 6.5,
+}
+
+const DEMO_IV_MS: Record<string, number> = {
+  '1m': 60e3, '3m': 180e3, '5m': 300e3, '15m': 900e3, '30m': 1800e3,
+  '1h': 3600e3, '2h': 7200e3, '4h': 14400e3, '1d': 86400e3, '1w': 604800e3,
+}
+
+function demoKlines(symbol: string, interval: string, limit: number): (string | number)[][] {
+  const symSeed = symbol.split('').reduce((a, c) => a + c.charCodeAt(0), 1234)
+  const base = DEMO_BASE_PRICES[symbol] ?? 100 + (symSeed % 90)
+  const step = DEMO_IV_MS[interval] || 3600e3
+  const now = Date.now()
+  const lastIdx = Math.floor(now / step)
+  const firstIdx = lastIdx - (limit - 1)
+  // tick noise for the forming bar so the demo chart feels alive between polls
+  const tick = Math.floor(now / 5000)
+
+  // deterministic hash noise in [0,1)
+  const hash = (n: number) => {
+    const x = Math.sin(n * 12.9898 + symSeed * 0.0001) * 43758.5453
+    return x - Math.floor(x)
+  }
+  // price is a PURE function of the absolute bar index → any window/poll of the
+  // series stays consistent (no last-candle jumps when polling with a small limit)
+  const priceAt = (i: number) =>
+    base *
+    (1 +
+      0.1 * Math.sin(i / 41 + (symSeed % 7)) +
+      0.045 * Math.sin(i / 13.7 + 2.1) +
+      0.018 * Math.sin(i / 5.3 + 4.7) +
+      0.006 * (hash(i) - 0.5) * 2 +
+      0.0025 * (hash(i * 3 + 11) - 0.5) * 2)
+
   const out: (string | number)[][] = []
-  let p = base
-  for (let i = limit - 1; i >= 0; i--) {
-    const t = now - i * step
-    const r1 = Math.sin((seed + i) / 9) * 0.9
-    const r2 = Math.sin((seed * 7 + i) / 23) * 2.2
-    p = Math.max(0.5, p * (1 + (r1 + r2) / 400))
-    const o = p * (1 + r1 / 500)
-    const c = p
-    const h = Math.max(o, c) * (1 + Math.abs(r2) / 600)
-    const l = Math.min(o, c) * (1 - Math.abs(r1) / 600)
-    const v = 500 + Math.abs(Math.sin((seed + i) / 5)) * 1500
-    out.push([t, o.toFixed(6), h.toFixed(6), l.toFixed(6), c.toFixed(6), v.toFixed(2)])
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const close = priceAt(i)
+    const open = priceAt(i - 1)
+    const wick = base * 0.004
+    const high = Math.max(open, close) + wick * (0.3 + hash(i * 7 + 5))
+    const low = Math.min(open, close) - wick * (0.3 + hash(i * 9 + 17))
+    let vol = (800 + hash(i * 5 + 23) * 2200) * (base < 1 ? 1000 : 1)
+    const time = i * step
+    if (i === lastIdx) {
+      const jr = hash(lastIdx * 101 + tick)
+      vol = vol * (1 + (jr - 0.5) * 0.2)
+    }
+    out.push([
+      time,
+      open.toFixed(8),
+      high.toFixed(8),
+      low.toFixed(8),
+      close.toFixed(8),
+      vol.toFixed(8),
+      time + step - 1,
+      (vol * close).toFixed(8),
+      300 + Math.floor(hash(i * 13 + 29) * 200),
+      (vol / 2).toFixed(8),
+      ((vol * close) / 2).toFixed(8),
+      '0',
+    ])
   }
   return out
 }
 
-// session-cached direct Binance fetch
+function demoTicker(symbol: string) {
+  const rand = mulberry32(symbol.split('').reduce((a, c) => a + c.charCodeAt(0) * 7, 99))
+  const base = DEMO_BASE_PRICES[symbol] ?? 100
+  const price = base * (0.98 + rand() * 0.04)
+  const changePct = (rand() - 0.5) * 8
+  return {
+    symbol,
+    lastPrice: price.toFixed(8),
+    priceChangePercent: changePct.toFixed(2),
+    highPrice: (price * 1.04).toFixed(8),
+    lowPrice: (price * 0.96).toFixed(8),
+    quoteVolume: (price * 100000 * (1 + rand())).toFixed(2),
+  }
+}
+
+// session-cached direct Binance fetch (multi-host + hard timeout so censored or
+// hanging networks fall back to demo data quickly instead of spinning forever)
 const memCache = new Map<string, { data: unknown; ts: number }>()
+const BINANCE_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com']
+
 async function binanceDirect<T>(path: string, ttlMs: number): Promise<T | null> {
   const hit = memCache.get(path)
   if (hit && Date.now() - hit.ts < ttlMs) return hit.data as T
-  try {
-    const r = await fetch(BINANCE + path, { cache: 'no-store' })
-    if (!r.ok) return null
-    const j = (await r.json()) as T
-    memCache.set(path, { data: j, ts: Date.now() })
-    return j
-  } catch {
-    return null
+  for (const host of BINANCE_HOSTS) {
+    try {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 4500)
+      const r = await fetch(host + path, { cache: 'no-store', signal: controller.signal })
+      clearTimeout(timer)
+      if (!r.ok) continue
+      const j = (await r.json()) as T
+      memCache.set(path, { data: j, ts: Date.now() })
+      return j
+    } catch {
+      continue
+    }
   }
+  return null
 }
 
 interface TickerRow { symbol: string; lastPrice: string; priceChangePercent: string; highPrice: string; lowPrice: string; quoteVolume: string }
@@ -89,7 +172,7 @@ async function handleBinance(path: string, search: URLSearchParams): Promise<Res
   if (path === '/api/binance/klines') {
     const symbol = (search.get('symbol') || 'BTCUSDT').toUpperCase()
     const interval = search.get('interval') || '1h'
-    const limit = Math.min(1000, Math.max(50, parseInt(search.get('limit') || '500', 10) || 500))
+    const limit = Math.min(1000, Math.max(2, parseInt(search.get('limit') || '500', 10) || 500))
     const data = await binanceDirect<(string | number)[][]>(
       `/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`, 10_000)
     if (data && Array.isArray(data) && data.length) return res({ source: 'binance', data })
@@ -120,7 +203,7 @@ async function handleBinance(path: string, search: URLSearchParams): Promise<Res
           .slice(0, limit)
         return res({ source: 'binance', data: filtered })
       }
-      return res({ source: 'demo', data: ALWAYS.slice(0, limit).map((s) => ({ symbol: s, lastPrice: '100', priceChangePercent: '0', highPrice: '105', lowPrice: '95', quoteVolume: '1000000' })) })
+      return res({ source: 'demo', data: ALWAYS.slice(0, limit).map((s) => demoTicker(s)) })
     }
     const param = search.get('symbols') || search.get('symbol') || ''
     let symbols: string[] = []
@@ -133,8 +216,8 @@ async function handleBinance(path: string, search: URLSearchParams): Promise<Res
     if (!symbols.length) return res({ error: 'symbols required' }, 400)
     const data = await binanceDirect<TickerRow[]>(`/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(symbols))}`, 20_000)
     if (Array.isArray(data)) return res({ source: 'binance', data })
-    // offline fallback: flat tickers
-    return res({ source: 'demo', data: symbols.map((s) => ({ symbol: s, lastPrice: '0', priceChangePercent: '0', highPrice: '0', lowPrice: '0', quoteVolume: '0' })) })
+    // offline fallback: realistic per-symbol demo tickers
+    return res({ source: 'demo', data: symbols.map((s) => demoTicker(s)) })
   }
   return res({ error: 'unknown binance endpoint' }, 404)
 }

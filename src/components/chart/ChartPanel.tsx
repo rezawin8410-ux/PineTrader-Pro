@@ -374,11 +374,19 @@ export function ChartPanel() {
     vol.setData(volData)
   }, [bars, displayBars])
 
-  // fit content when symbol/interval changes
+  // fit content once the data for the new symbol/interval has actually landed
+  // (a plain [symbol, interval] effect fires too early, while bars are still the old ones)
+  const pendingFitRef = useRef(true)
+  useEffect(() => {
+    pendingFitRef.current = true
+  }, [symbol, interval])
   useEffect(() => {
     if (!chartRef.current || bars.length === 0) return
-    chartRef.current.timeScale().fitContent()
-  }, [symbol, interval])
+    if (pendingFitRef.current) {
+      chartRef.current.timeScale().fitContent()
+      pendingFitRef.current = false
+    }
+  }, [bars])
 
   // ---------- symbol overlay comparison ----------
   useEffect(() => {
