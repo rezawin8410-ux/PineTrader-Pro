@@ -19,6 +19,8 @@ export function useKlines(symbol: string, interval: string, limit = 500, live = 
   const reqId = useRef(0)
   const lastTime = useRef(0)
   const aliveRef = useRef(true)
+  const sourceRef = useRef<'binance' | 'demo' | 'cache' | 'loading'>('loading')
+  const loadRef = useRef<(isPoll: boolean) => Promise<void>>(async () => {})
 
   const parse = (rows: (string | number)[][]): Bar[] =>
     rows.map((r) => ({
@@ -46,9 +48,22 @@ export function useKlines(symbol: string, interval: string, limit = 500, live = 
           return
         }
         const newBars = parse(json.data || [])
-        setSource(json.source === 'demo' ? 'demo' : json.source === 'cache' ? 'cache' : 'binance')
+        const nextSrc = json.source === 'demo' ? 'demo' : json.source === 'cache' ? 'cache' : 'binance'
+        setSource(nextSrc)
         setError(null)
         if (isPoll) {
+          // if the data source flipped (e.g. Binance ↔ demo fallback), never merge the
+          // two incompatible price series — do a full reload of the new source instead
+          const flipped =
+            nextSrc !== 'cache' &&
+            sourceRef.current !== 'cache' &&
+            sourceRef.current !== 'loading' &&
+            sourceRef.current !== nextSrc
+          sourceRef.current = nextSrc
+          if (flipped) {
+            await loadRef.current(false)
+            return
+          }
           setBars((prev) => mergeBars(prev, newBars, lastTime))
         } else {
           lastTime.current = newBars.length ? newBars[newBars.length - 1].time : 0
@@ -60,11 +75,15 @@ export function useKlines(symbol: string, interval: string, limit = 500, live = 
     },
     [symbol, interval, limit]
   )
+  useEffect(() => {
+    loadRef.current = load
+  }, [load])
 
   // full reload on symbol/interval change
   useEffect(() => {
     aliveRef.current = true
     lastTime.current = 0
+    sourceRef.current = 'loading'
     const t = setTimeout(() => {
       setBars([])
       setSource('loading')
