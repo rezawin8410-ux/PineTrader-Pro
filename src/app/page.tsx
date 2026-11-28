@@ -13,6 +13,7 @@ import { Watchlist } from '@/components/panels/Watchlist'
 import { AIPanel } from '@/components/panels/AIPanel'
 import { SettingsPanel } from '@/components/panels/SettingsPanel'
 import { HelpSheet } from '@/components/HelpSheet'
+import { installStaticShim } from '@/lib/static-shim'
 import { cn } from '@/lib/utils'
 import {
   CandlestickChart,
@@ -40,8 +41,11 @@ const TABS: { id: Tab; icon: React.ReactNode }[] = [
 
 function SWRegister() {
   useEffect(() => {
+    // static GitHub-Pages build: serve /api/* client-side (localStorage + direct Binance)
+    installStaticShim()
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {})
+      const bp = process.env.NEXT_PUBLIC_BASE_PATH || ''
+      navigator.serviceWorker.register(`${bp}/sw.js`).catch(() => {})
     }
   }, [])
   return null

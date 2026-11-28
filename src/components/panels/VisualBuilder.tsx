@@ -20,6 +20,15 @@ type BuilderKind =
   | 'supertrend'
   | 'donchian'
   | 'ema-strategy'
+  | 'vwap'
+  | 'ichimoku'
+  | 'keltner'
+  | 'mfi'
+  | 'cci'
+  | 'macd-strategy'
+  | 'donchian-strategy'
+  | 'stoch-strategy'
+  | 'superstrategy'
 
 interface BuilderState {
   kind: BuilderKind
@@ -72,6 +81,15 @@ const KINDS: { id: BuilderKind; fa: string; en: string; icon: string }[] = [
   { id: 'supertrend', fa: 'سوپرترند', en: 'Supertrend', icon: '▲' },
   { id: 'donchian', fa: 'کانال دانچین', en: 'Donchian Channel', icon: '⬍' },
   { id: 'ema-strategy', fa: 'استراتژی کراس EMA', en: 'EMA Cross Strategy', icon: '🤖' },
+  { id: 'vwap', fa: 'VWAP + باند', en: 'VWAP + Bands', icon: '◉' },
+  { id: 'ichimoku', fa: 'ایچیموکو', en: 'Ichimoku Cloud', icon: '☁' },
+  { id: 'keltner', fa: 'کانال کلتنر', en: 'Keltner Channel', icon: '≡' },
+  { id: 'mfi', fa: 'شاخص جریان پول', en: 'Money Flow Index', icon: '💧' },
+  { id: 'cci', fa: 'CCI', en: 'CCI', icon: '∿' },
+  { id: 'macd-strategy', fa: 'استراتژی MACD', en: 'MACD Strategy', icon: '🤖' },
+  { id: 'donchian-strategy', fa: 'استراتژی شکست کانال', en: 'Breakout Strategy', icon: '🚀' },
+  { id: 'stoch-strategy', fa: 'استراتژی استوکاستیک', en: 'Stoch Strategy', icon: '🤖' },
+  { id: 'superstrategy', fa: 'استراتژی سوپرترند', en: 'Supertrend Strategy', icon: '🤖' },
 ]
 
 function maFn(type: string): string {
@@ -234,6 +252,166 @@ plot(slow, "Slow", color=color.new(#${c2.slice(1)}, 0), linewidth=${s.lineWidth}
 plotshape(longCond, "Long", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
 plotshape(shortCond, "Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
 `
+    case 'vwap':
+      return `//@version=5
+indicator("${name}", "${name}", overlay=true)
+src = input.source(hlc3, "Source")
+sdLen = input.int(${L}, "Stdev Length")
+mult = input.float(${s.mult}, "Bands Multiplier", step=0.1)
+v = ta.vwap(src)
+sd = ta.stdev(close, sdLen)
+upper = v + sd * mult
+lower = v - sd * mult
+pU = plot(upper, "Upper", color=color.new(#${c1.slice(1)}, 60))
+pL = plot(lower, "Lower", color=color.new(#${c1.slice(1)}, 60))
+fill(pU, pL, color=color.new(#${c1.slice(1)}, 94))
+plot(v, "VWAP", color=color.new(#${c2.slice(1)}, 0), linewidth=${s.lineWidth})
+alertcondition(ta.crossover(close, v), "Above VWAP", "Price crossed above VWAP")
+alertcondition(ta.crossunder(close, v), "Below VWAP", "Price crossed below VWAP")
+`
+    case 'ichimoku':
+      return `//@version=5
+indicator("${name}", "${name}", overlay=true)
+convLen = input.int(${F}, "Tenkan Length")
+baseLen = input.int(${SL}, "Kijun Length")
+tenkan = (ta.highest(high, convLen) + ta.lowest(low, convLen)) / 2
+kijun = (ta.highest(high, baseLen) + ta.lowest(low, baseLen)) / 2
+spanA = (tenkan + kijun) / 2
+spanB = (ta.highest(high, baseLen * 2) + ta.lowest(low, baseLen * 2)) / 2
+plot(tenkan, "Tenkan", color=color.new(color.blue, 0), linewidth=${s.lineWidth})
+plot(kijun, "Kijun", color=color.new(color.red, 0), linewidth=${s.lineWidth})
+plot(spanA, "Span A", color=color.new(color.green, 70))
+plot(spanB, "Span B", color=color.new(color.red, 70))
+plotshape(ta.crossover(tenkan, kijun), "TK Cross", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
+alertcondition(ta.crossover(tenkan, kijun), "TK Cross", "Tenkan crossed above Kijun")
+`
+    case 'keltner':
+      return `//@version=5
+indicator("${name}", "${name}", overlay=true)
+atrLen = input.int(14, "ATR Length")
+mult = input.float(${s.mult}, "Multiplier", step=0.1)
+basis = ta.${maFn(s.maType)}(close, ${L})
+atr = ta.atr(atrLen)
+upper = basis + atr * mult
+lower = basis - atr * mult
+pU = plot(upper, "Upper", color=color.new(#${c1.slice(1)}, 0))
+pL = plot(lower, "Lower", color=color.new(#${c1.slice(1)}, 0))
+fill(pU, pL, color=color.new(#${c1.slice(1)}, 92))
+plot(basis, "Basis", color=color.new(#${c2.slice(1)}, 0), linewidth=${s.lineWidth})
+alertcondition(ta.crossover(close, upper), "Keltner Break Up", "Price broke above Keltner upper band")
+alertcondition(ta.crossunder(close, lower), "Keltner Break Down", "Price broke below Keltner lower band")
+`
+    case 'mfi':
+      return `//@version=5
+indicator("${name}", "${name}", overlay=false)
+len = input.int(${L}, "MFI Length")
+mfi = ta.mfi(hlc3, len)
+plot(mfi, "MFI", color=color.new(#${c1.slice(1)}, 0), linewidth=${s.lineWidth})
+hline(${s.obLevel + 20}, "OB", color=color.new(color.red, 0), linestyle=hline.style_dashed)
+hline(${s.osLevel - 20}, "OS", color=color.new(color.green, 0), linestyle=hline.style_dashed)
+hline(50, "Mid", color=color.new(color.gray, 0), linestyle=hline.style_dotted)
+bgcolor(mfi > ${s.obLevel + 20} ? color.new(color.red, 88) : mfi < ${s.osLevel - 20} ? color.new(color.green, 88) : na)
+alertcondition(ta.crossunder(mfi, ${s.osLevel - 20}), "MFI Oversold", "MFI crossed below oversold")
+alertcondition(ta.crossover(mfi, ${s.obLevel + 20}), "MFI Overbought", "MFI crossed above overbought")
+`
+    case 'cci':
+      return `//@version=5
+indicator("${name}", "${name}", overlay=false)
+src = input.source(close, "Source")
+len = input.int(${L}, "CCI Length")
+cci = ta.cci(src, len)
+plot(cci, "CCI", color=color.new(#${c1.slice(1)}, 0), linewidth=${s.lineWidth})
+hline(100, "OB", color=color.new(color.red, 0), linestyle=hline.style_dashed)
+hline(-100, "OS", color=color.new(color.green, 0), linestyle=hline.style_dashed)
+hline(0, "Zero", color=color.new(color.gray, 0), linestyle=hline.style_dotted)
+plotshape(ta.crossover(cci, -100), "Long", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
+plotshape(ta.crossunder(cci, 100), "Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
+alertcondition(ta.crossover(cci, -100), "CCI Long", "CCI crossed above -100")
+alertcondition(ta.crossunder(cci, 100), "CCI Short", "CCI crossed below 100")
+`
+    case 'macd-strategy':
+      return `//@version=5
+strategy("${name}", "${name}", overlay=false, initial_capital=10000)
+[macdLine, signalLine, hist] = ta.macd(close, ${F}, ${SL}, ${SG})
+longCond = ta.crossover(macdLine, signalLine)
+shortCond = ta.crossunder(macdLine, signalLine)
+if longCond
+    strategy.entry("Long", strategy.long)
+if shortCond
+    strategy.entry("Short", strategy.short)
+strategy.exit("Long Exit", "Long", stop=strategy.position_avg_price * (1 - ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 + ${s.takeProfit} / 100))
+strategy.exit("Short Exit", "Short", stop=strategy.position_avg_price * (1 + ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 - ${s.takeProfit} / 100))
+plot(macdLine, "MACD", color=color.new(#${c1.slice(1)}, 0), linewidth=${s.lineWidth})
+plot(signalLine, "Signal", color=color.new(#${c2.slice(1)}, 0))
+plot(hist, "Hist", style=plot.style_histogram, color=hist >= 0 ? color.new(color.green, 40) : color.new(color.red, 40))
+hline(0, "Zero", color=color.new(color.gray, 0), linestyle=hline.style_dotted)
+plotshape(longCond, "Long", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
+plotshape(shortCond, "Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
+`
+    case 'donchian-strategy':
+      return `//@version=5
+strategy("${name}", "${name}", overlay=true, initial_capital=10000)
+len = input.int(${L}, "Channel Length")
+upper = ta.highest(high, len)
+lower = ta.lowest(low, len)
+longCond = ta.crossover(close, upper[1])
+shortCond = ta.crossunder(close, lower[1])
+if longCond
+    strategy.entry("Long", strategy.long)
+if shortCond
+    strategy.entry("Short", strategy.short)
+strategy.exit("Long Exit", "Long", stop=strategy.position_avg_price * (1 - ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 + ${s.takeProfit} / 100))
+strategy.exit("Short Exit", "Short", stop=strategy.position_avg_price * (1 + ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 - ${s.takeProfit} / 100))
+plot(upper, "Upper", color=color.new(color.green, 30))
+plot(lower, "Lower", color=color.new(color.red, 30))
+plotshape(longCond, "Long", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
+plotshape(shortCond, "Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
+alertcondition(longCond, "Breakout Long", "Price broke above Donchian upper channel")
+alertcondition(shortCond, "Breakout Short", "Price broke below Donchian lower channel")
+`
+    case 'stoch-strategy':
+      return `//@version=5
+strategy("${name}", "${name}", overlay=false, initial_capital=10000)
+len = input.int(${L}, "Stoch Length")
+rawK = ta.stoch(close, high, low, len)
+k = ta.sma(rawK, 3)
+d = ta.sma(k, 3)
+longCond = ta.crossover(k, d) and k < ${s.osLevel}
+shortCond = ta.crossunder(k, d) and k > ${s.obLevel}
+if longCond
+    strategy.entry("Long", strategy.long)
+if shortCond
+    strategy.entry("Short", strategy.short)
+strategy.exit("Long Exit", "Long", stop=strategy.position_avg_price * (1 - ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 + ${s.takeProfit} / 100))
+strategy.exit("Short Exit", "Short", stop=strategy.position_avg_price * (1 + ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 - ${s.takeProfit} / 100))
+plot(k, "%K", color=color.new(#${c1.slice(1)}, 0), linewidth=${s.lineWidth})
+plot(d, "%D", color=color.new(#${c2.slice(1)}, 0))
+hline(${s.obLevel}, "OB", color=color.new(color.red, 0), linestyle=hline.style_dashed)
+hline(${s.osLevel}, "OS", color=color.new(color.green, 0), linestyle=hline.style_dashed)
+plotshape(longCond, "Long", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small)
+plotshape(shortCond, "Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
+`
+    case 'superstrategy':
+      return `//@version=5
+strategy("${name}", "${name}", overlay=true, initial_capital=10000)
+factor = input.float(${s.mult}, "Factor", step=0.1)
+atrLen = input.int(${L}, "ATR Length")
+[supertrend, direction] = ta.supertrend(factor, atrLen)
+longCond = ta.crossover(direction * -1, 0)
+shortCond = ta.crossunder(direction * -1, 0)
+if longCond
+    strategy.entry("Long", strategy.long)
+if shortCond
+    strategy.entry("Short", strategy.short)
+strategy.exit("Long Exit", "Long", stop=strategy.position_avg_price * (1 - ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 + ${s.takeProfit} / 100))
+strategy.exit("Short Exit", "Short", stop=strategy.position_avg_price * (1 + ${s.stopLoss} / 100), limit=strategy.position_avg_price * (1 - ${s.takeProfit} / 100))
+plot(direction < 0 ? supertrend : na, "Up", color=color.new(color.green, 0), linewidth=${s.lineWidth}, style=plot.style_linebr)
+plot(direction > 0 ? supertrend : na, "Down", color=color.new(color.red, 0), linewidth=${s.lineWidth}, style=plot.style_linebr)
+plotshape(longCond, "Long", style=shape.labelup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Buy")
+plotshape(shortCond, "Short", style=shape.labeldown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="Sell")
+alertcondition(longCond, "ST Buy", "Supertrend turned bullish")
+alertcondition(shortCond, "ST Sell", "Supertrend turned bearish")
+`
   }
 }
 
@@ -267,7 +445,8 @@ export function VisualBuilder() {
   }
 
   const showStrategyToggle = ['ma-cross', 'rsi'].includes(s.kind)
-  const isStrategy = s.kind === 'ema-strategy' || (showStrategyToggle && s.asStrategy)
+  const STRATEGY_KINDS: BuilderKind[] = ['ema-strategy', 'macd-strategy', 'donchian-strategy', 'stoch-strategy', 'superstrategy']
+  const isStrategy = STRATEGY_KINDS.includes(s.kind) || (showStrategyToggle && s.asStrategy)
 
   return (
     <div className="flex h-full flex-col gap-2 overflow-hidden lg:flex-row">
@@ -298,16 +477,16 @@ export function VisualBuilder() {
 
         <div className="grid grid-cols-2 gap-2">
           <NumField label={t('length', lang)} value={s.length} min={1} max={400} onChange={(v) => set('length', v)} />
-          {['ma-cross', 'macd', 'ema-strategy'].includes(s.kind) && (
+          {['ma-cross', 'macd', 'ema-strategy', 'ichimoku', 'macd-strategy'].includes(s.kind) && (
             <>
               <NumField label={t('fastLen', lang)} value={s.fastLen} min={1} max={200} onChange={(v) => set('fastLen', v)} />
               <NumField label={t('slowLen', lang)} value={s.slowLen} min={2} max={400} onChange={(v) => set('slowLen', v)} />
             </>
           )}
-          {s.kind === 'macd' && (
+          {['macd', 'macd-strategy'].includes(s.kind) && (
             <NumField label={t('signalLen', lang)} value={s.signalLen} min={1} max={100} onChange={(v) => set('signalLen', v)} />
           )}
-          {['bollinger', 'atr-bands', 'supertrend'].includes(s.kind) && (
+          {['bollinger', 'atr-bands', 'supertrend', 'vwap', 'keltner', 'superstrategy'].includes(s.kind) && (
             <NumField
               label={t('multiplier', lang)}
               value={s.mult}
@@ -317,7 +496,7 @@ export function VisualBuilder() {
               onChange={(v) => set('mult', v)}
             />
           )}
-          {['ma', 'ma-cross', 'atr-bands'].includes(s.kind) && (
+          {['ma', 'ma-cross', 'atr-bands', 'keltner'].includes(s.kind) && (
             <SelectField
               label={t('maType', lang)}
               value={s.maType}
@@ -325,7 +504,7 @@ export function VisualBuilder() {
               onChange={(v) => set('maType', v as BuilderState['maType'])}
             />
           )}
-          {['rsi', 'stochastic'].includes(s.kind) && (
+          {['rsi', 'stochastic', 'mfi', 'stoch-strategy'].includes(s.kind) && (
             <>
               <NumField label={t('overbought', lang)} value={s.obLevel} min={50} max={95} onChange={(v) => set('obLevel', v)} />
               <NumField label={t('oversold', lang)} value={s.osLevel} min={5} max={50} onChange={(v) => set('osLevel', v)} />

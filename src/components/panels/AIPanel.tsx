@@ -43,6 +43,14 @@ export function AIPanel() {
     const res = await askAI(mode, { lang, symbol, interval, history: msgs.slice(-8), ...payload })
     setBusy(false)
     if (res.ok && res.content) push({ role: 'assistant', content: res.content })
+    else if (res.error === 'static-mode-no-provider')
+      push({
+        role: 'assistant',
+        content:
+          lang === 'fa'
+            ? '**نسخه گیت‌هاب پیجز بدون سرور است** — برای استفاده از دستیار، پروایدر خودتان (سازگار با OpenAI) را در تب «تنظیمات» وارد کنید؛ کلید فقط در مرورگر خودتان ذخیره می‌شود.'
+            : '**The GitHub Pages build has no server** — to use the assistant, configure your own OpenAI-compatible provider in Settings; the key stays in your browser only.',
+      })
     else push({ role: 'assistant', content: `**${t('aiErr', lang)}**` })
   }
 
@@ -141,6 +149,45 @@ export function AIPanel() {
 
   const copyMsg = (text: string) => {
     navigator.clipboard.writeText(text).then(() => toast.success(t('copied', lang)))
+  }
+
+  // ---- Strategy Lab: one-click strategy archetypes ----
+  const LAB: { fa: string; en: string; prompt: string }[] = [
+    {
+      fa: 'ترند فالوینگ',
+      en: 'Trend-following',
+      prompt:
+        'Build a trend-following strategy: EMA200 regime filter (long only above it, short only below), entry when price pulls back and RSI crosses back above 50 (long) / below 50 (short), ATR-based stop-loss (1.5 x ATR) and take-profit (3 x ATR). Expose every parameter via input.*, add alertcondition for entries, plot the EMAs.',
+    },
+    {
+      fa: 'میانگین‌بازگشتی',
+      en: 'Mean-reversion',
+      prompt:
+        'Build a mean-reversion strategy: Bollinger Bands(20,2) + RSI extremes — long when close crosses back above the lower band with RSI < 30, exit at middle band or RSI > 55; short mirrored. Percent stop-loss 2%. Expose every parameter via input.*, add alertcondition, plot the bands.',
+    },
+    {
+      fa: 'شکست کانال',
+      en: 'Breakout',
+      prompt:
+        'Build a volatility breakout strategy: Donchian channel (highest high / lowest low over N bars) — long when close crosses above the previous upper channel, short when it crosses below the previous lower one. ATR stop-loss and take-profit, optional volume confirmation (volume > ta.sma(volume,20) with an input.bool toggle). Expose every parameter, add alertcondition, plot the channel.',
+    },
+    {
+      fa: 'اسکالپ سریع',
+      en: 'Scalping',
+      prompt:
+        'Build a scalping strategy for 5m-15m charts: EMA9/EMA21 cross as the trigger plus an RSI filter (RSI > 55 for long, RSI < 45 for short), quick take-profit 0.8% and tight stop-loss 0.5% (both tunable via input.*), plot the EMAs and entry shapes, add alertcondition.',
+    },
+    {
+      fa: 'مبتنی بر حجم',
+      en: 'Volume momentum',
+      prompt:
+        'Build a volume/momentum strategy: OBV rising over its own 20-bar EMA plus MFI crossing above 50 for longs (mirrored for shorts), entry on pullback to VWAP, ATR stop-loss and take-profit. Expose every parameter via input.*, add alertcondition, plot OBV in a sub-pane.',
+    },
+  ]
+
+  const runLab = (a: { fa: string; en: string; prompt: string }) => {
+    push({ role: 'user', content: `${lang === 'fa' ? a.fa : a.en} ${t('aiLabBuild', lang)}` })
+    runAi('generate', { prompt: a.prompt })
   }
 
   const STARTERS: string[] = lang === 'fa'
@@ -258,6 +305,27 @@ export function AIPanel() {
             {q.label}
           </button>
         ))}
+      </div>
+
+      {/* strategy lab */}
+      <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-2">
+        <p className="mb-1.5 flex items-center gap-1 text-[10px] font-bold text-violet-400">
+          <GraduationCap className="h-3.5 w-3.5" />
+          {t('aiLab', lang)}
+          <span className="font-medium text-muted-foreground">— {t('aiLabHint', lang)}</span>
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {LAB.map((a) => (
+            <button
+              key={a.en}
+              onClick={() => runLab(a)}
+              disabled={busy}
+              className="flex h-7 items-center rounded-full border border-violet-500/40 bg-card px-2.5 text-[10px] font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-50"
+            >
+              {lang === 'fa' ? a.fa : a.en}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* input */}

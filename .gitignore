@@ -59,3 +59,7 @@ tool-results/
 upload/
 mini-services/
 agent-ctx/
+
+# static export
+out/
+.static-api-backup/

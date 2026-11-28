@@ -29,7 +29,9 @@ export const metadata: Metadata = {
     "chart",
   ],
   applicationName: "PineTrader Pro",
-  manifest: "/manifest.json",
+  manifest: process.env.NEXT_PUBLIC_BASE_PATH
+    ? `${process.env.NEXT_PUBLIC_BASE_PATH}/manifest.json`
+    : "/manifest.json",
   icons: {
     icon: "/icons/icon-192.png",
     apple: "/icons/icon-192.png",

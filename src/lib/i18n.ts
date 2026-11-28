@@ -315,6 +315,10 @@ const dict = {
   aiOptTitle: { fa: 'تحلیل هوشمند بهینه‌سازی', en: 'AI Optimizer Analysis' },
   aiOptNeedResults: { fa: 'ابتدا بهینه‌ساز را اجرا کنید', en: 'Run the optimizer first' },
   aiViewChart: { fa: 'مشاهده چارت', en: 'View chart' },
+  // strategy lab
+  aiLab: { fa: 'آزمایشگاه استراتژی', en: 'Strategy Lab' },
+  aiLabHint: { fa: 'یک کلیک، یک استراتژی کامل', en: 'one click, a full strategy' },
+  aiLabBuild: { fa: 'بساز', en: 'strategy' },
   // help sheet
   help: { fa: 'راهنما', en: 'Help' },
   helpTitle: { fa: 'شروع سریع', en: 'Quick start' },
